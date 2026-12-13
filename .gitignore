@@ -1,0 +1,20 @@
+# Game-derived material never goes in the repo (dumps, decompiled code, copied DLLs)
+work/
+dumps/
+*.dll
+*.pdb
+*.exe
+
+# Machine-specific paths and settings
+local.props
+.env
+*.user
+
+# Build output
+bin/
+obj/
+build/
+out/
+.vs/
+.xmake/
+__pycache__/

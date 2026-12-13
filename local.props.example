@@ -1,0 +1,9 @@
+<!-- Copy to local.props (git-ignored) and set your own paths.
+     Builds reference the games where Steam installed them; nothing is copied into the repo. -->
+<Project>
+  <PropertyGroup>
+    <GroundedDir>D:\SteamLibrary\steamapps\common\Grounded</GroundedDir>
+    <LiftoffDir>D:\SteamLibrary\steamapps\common\Liftoff</LiftoffDir>
+    <LiftoffManaged>$(LiftoffDir)\Liftoff_Data\Managed</LiftoffManaged>
+  </PropertyGroup>
+</Project>
