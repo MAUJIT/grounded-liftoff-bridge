@@ -266,3 +266,11 @@ Mono; the plugin writes a plain shared-access file instead.
 Mod step rate in Grounded was about 80 Hz (`LoopAsync` 8 ms + `ExecuteInGameThread`), fine for now.
 Next: `CollisionProbe` (F7) to learn how foliage/static collision looks near the player; then the blank Liftoff scene,
 boundary, and static collision streaming.
+
+## Run 4 (2026-12-13): stutter and census
+Liftoff with cameras muted ran 120-130 fps, physics 100%. Lua step cost ~0.15 ms, ~70-85 steps/s: the stutter was
+mostly Liftoff rendering, now better. F7 (first version) took 24 s because it walked 50k components; hung the game.
+Replaced with a sphere-overlap query (F7) and a 20x20 line-trace grid (F6, terrain heights). Untested.
+Plugin now also: BelowNormal process priority, 100 fps cap, vsync off while the bridge is on, and an experimental
+"blank world" (disables every non-drone collider, adds a 8 km ground box with dirt material at the takeoff height;
+all undone when the bridge stops). Untested.

@@ -1,84 +1,106 @@
--- Read-only research probe. F7 = census of collision near the player (what a drone would have to collide with).
--- Writes only to the UE4SS log. Takes a few seconds; the game may hitch.
+-- Read-only research probe. F7 = what is near the player (overlap query). F6 = terrain height line-trace test.
+-- Writes only to the UE4SS log.
 local UEH = require("UEHelpers")
-local R = 3000 -- cm around the player
 local function P(fmt, ...) print(string.format("[ColProbe] " .. fmt .. "\n", ...)) end
+local function try(label, f)
+    local ok, r = pcall(f)
+    if not ok then P("%s: ERROR %s", label, tostring(r)) end
+    return ok and r or nil
+end
 local function num(v)
     if type(v) == "number" then return v end
     local ok, r = pcall(function() return v:get() end)
     if ok and type(r) == "number" then return r end
     return tonumber(tostring(v)) or 0
 end
-local function try(label, f)
-    local ok, r = pcall(f)
-    if not ok then P("%s: ERROR %s", label, tostring(r)) end
-    return ok and r or nil
+local function un(x)
+    local ok, r = pcall(function() return x:get() end)
+    if ok and r ~= nil then return r end
+    return x
+end
+local function name(o) if o and o:IsValid() then return o:GetFName():ToString() end return "nil" end
+local ksl = nil
+local function K() if not (ksl and ksl:IsValid()) then ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary") end return ksl end
+
+local function census(R)
+    local pc = UEH.GetPlayerController()
+    local c = pc.Pawn:K2_GetActorLocation()
+    P("=== F7 overlap census: centre (%.0f,%.0f,%.0f) radius %d cm ===", c.X, c.Y, c.Z, R)
+    local t0 = os.clock()
+    local out = {}
+    local types = {}
+    for i = 1, 16 do types[i] = i - 1 end -- ObjectTypeQuery1..: EObjectTypeQuery values start at 0
+    local ok = K():SphereOverlapComponents(UEH.GetWorldContextObject(), c, R, types, nil, {}, out)
+    P("query ok=%s, %d components (%.2fs)", tostring(ok), #out, os.clock() - t0)
+    local byKey, order = {}, {}
+    for i, comp in ipairs(out) do
+        local v = un(comp)
+        if v and v:IsValid() then
+            local cls = v:GetClass():GetFName():ToString()
+            local owner = try("owner", function() return v:GetOwner():GetClass():GetFName():ToString() end) or "?"
+            local ce = try("ce", function() return v:GetCollisionEnabled() end) or -1
+            local pawn = try("pawn", function() return v:GetCollisionResponseToChannel(3) end) or -1
+            local prof = try("prof", function() return v:GetCollisionProfileName():ToString() end) or "?"
+            local mesh = "-"
+            local inst = 0
+            local shapes = "-"
+            local sm = try("mesh", function() return v.StaticMesh end)
+            if sm and sm:IsValid() then
+                mesh = sm:GetFName():ToString()
+                shapes = try("shapes", function()
+                    local ag = sm.BodySetup.AggGeom
+                    return string.format("box=%d sph=%d sphyl=%d convex=%d trace=%s", #ag.BoxElems, #ag.SphereElems, #ag.SphylElems, #ag.ConvexElems, tostring(sm.BodySetup.CollisionTraceFlag))
+                end) or "?"
+            end
+            if cls:find("Instanced") then inst = try("inst", function() return v:GetInstanceCount() end) or 0 end
+            local key = string.format("%s owner=%s ce=%s pawnResp=%s profile=%s mesh=%s %s", cls, owner, tostring(ce), tostring(pawn), prof, mesh, shapes)
+            if not byKey[key] then byKey[key] = { n = 0, inst = 0 }; order[#order + 1] = key end
+            byKey[key].n = byKey[key].n + 1
+            byKey[key].inst = byKey[key].inst + inst
+        end
+    end
+    table.sort(order, function(a, b) return byKey[a].n > byKey[b].n end)
+    for i = 1, math.min(#order, 40) do P("  x%d inst=%d  %s", byKey[order[i]].n, byKey[order[i]].inst, order[i]) end
+    P("=== end (%.2fs) ===", os.clock() - t0)
 end
 
-local function census()
+local function terrain()
     local pc = UEH.GetPlayerController()
-    local pawn = pc.Pawn
-    local c = pawn:K2_GetActorLocation()
-    P("=== begin: centre (%.0f,%.0f,%.0f) radius %d cm ===", c.X, c.Y, c.Z, R)
+    local c = pc.Pawn:K2_GetActorLocation()
+    P("=== F6 terrain trace test at (%.0f,%.0f) ===", c.X, c.Y)
+    local wc = UEH.GetWorldContextObject()
+    local N, step = 20, 100 -- 20x20 grid, 100 cm
     local t0 = os.clock()
-    local comps = FindAllOf("StaticMeshComponent") or {}
-    P("StaticMeshComponent-family objects total: %d (%.1fs)", #comps, os.clock() - t0)
-
-    local byClass, byMesh, shown = {}, {}, 0
-    local near = 0
-    for _, comp in ipairs(comps) do
-        local okb, b = pcall(function() return comp.Bounds end)
-        if okb and b then
-            local o, rad = b.Origin, num(b.SphereRadius)
-            local dx, dy, dz = num(o.X) - c.X, num(o.Y) - c.Y, num(o.Z) - c.Z
-            if dx * dx + dy * dy + dz * dz <= (R + rad) * (R + rad) then
-                near = near + 1
-                local cls = comp:GetClass():GetFName():ToString()
-                local ce = try("collision enabled", function() return comp:GetCollisionEnabled() end) or -1
-                local resp = try("pawn response", function() return comp:GetCollisionResponseToChannel(3) end) or -1 -- ECC_Pawn=3
-                local key = string.format("%s ce=%s pawnResp=%s", cls, tostring(ce), tostring(resp))
-                local e = byClass[key] or { n = 0, inst = 0 }
-                e.n = e.n + 1
-                local isIsm = cls:find("Instanced") ~= nil
-                if isIsm then e.inst = e.inst + (try("inst count", function() return comp:GetInstanceCount() end) or 0) end
-                byClass[key] = e
-                if isIsm and ce ~= 0 and shown < 12 then
-                    shown = shown + 1
-                    local sm = try("mesh", function() return comp.StaticMesh end)
-                    local nm = (sm and sm:IsValid()) and sm:GetFName():ToString() or "nil"
-                    local inside = try("overlap sphere", function() return comp:GetInstancesOverlappingSphere(c, R, true, {}) end)
-                    local ntype = type(inside)
-                    local ncount = (ntype == "table") and #inside or -1
-                    local shapes = try("shapes", function()
-                        local ag = sm.BodySetup.AggGeom
-                        return string.format("box=%d sphere=%d sphyl=%d convex=%d traceFlag=%s", #ag.BoxElems, #ag.SphereElems, #ag.SphylElems, #ag.ConvexElems, tostring(sm.BodySetup.CollisionTraceFlag))
-                    end) or "?"
-                    P("  ISM '%s' mesh=%s inst=%s inRadius(%s)=%s  %s  profile=%s", comp:GetFName():ToString(), nm,
-                        tostring(try("ic", function() return comp:GetInstanceCount() end)), ntype, tostring(ncount), shapes,
-                        tostring(try("profile", function() return comp:GetCollisionProfileName():ToString() end)))
-                end
+    local hits, minz, maxz, firstLog = 0, 1e9, -1e9, true
+    local cls = {}
+    for ix = 0, N - 1 do
+        for iy = 0, N - 1 do
+            local x, y = c.X + (ix - N / 2) * step, c.Y + (iy - N / 2) * step
+            local hit = {}
+            local ok = K():LineTraceSingle(wc, { X = x, Y = y, Z = c.Z + 3000 }, { X = x, Y = y, Z = c.Z - 3000 }, 0, false, {}, 0, hit, true,
+                { R = 1, G = 0, B = 0, A = 1 }, { R = 0, G = 1, B = 0, A = 1 }, 0)
+            if firstLog then
+                firstLog = false
+                P("first trace: ok=%s hit type=%s", tostring(ok), type(hit))
+                try("hit fields", function()
+                    P("  ImpactPoint.Z=%s Component=%s Actor=%s", tostring(num(hit.ImpactPoint.Z)), name(un(hit.Component)), name(un(hit.Actor)))
+                end)
+            end
+            if ok then
+                hits = hits + 1
+                local z = try("z", function() return num(hit.ImpactPoint.Z) end) or 0
+                if z < minz then minz = z end
+                if z > maxz then maxz = z end
+                local cn = try("comp", function() return un(hit.Component):GetClass():GetFName():ToString() end) or "?"
+                cls[cn] = (cls[cn] or 0) + 1
             end
         end
     end
-    P("components whose bounds touch the sphere: %d", near)
-    local rows = {}
-    for k, e in pairs(byClass) do rows[#rows + 1] = { k = k, n = e.n, inst = e.inst } end
-    table.sort(rows, function(a, b) return a.n > b.n end)
-    for i = 1, math.min(#rows, 25) do P("  %-95s components=%d instances=%d", rows[i].k, rows[i].n, rows[i].inst) end
-
-    try("landscape", function()
-        local ls = FindAllOf("Landscape") or {}
-        local lc = FindAllOf("LandscapeComponent") or {}
-        P("Landscape actors=%d components=%d", #ls, #lc)
-    end)
-    try("overlap api", function()
-        local ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
-        local out = {}
-        local r1, r2 = ksl:SphereOverlapComponents(UEH.GetWorldContextObject(), c, R, { 1, 2, 3, 4, 5, 6 }, nil, {}, out)
-        P("SphereOverlapComponents returned %s / %s ; out table size=%d", tostring(r1), tostring(r2), #out)
-    end)
-    P("=== end (%.1fs) ===", os.clock() - t0)
+    P("%d traces in %.3fs, hits=%d, z range %.0f..%.0f (relief %.0f cm)", N * N, os.clock() - t0, hits, minz, maxz, maxz - minz)
+    for k, v in pairs(cls) do P("  hit class %s x%d", k, v) end
+    P("=== end ===")
 end
 
-RegisterKeyBind(Key.F7, function() ExecuteInGameThread(function() try("census", census) end) end)
-P("CollisionProbe loaded; F7 runs the census near the player.")
+RegisterKeyBind(Key.F7, function() ExecuteInGameThread(function() try("census", function() census(3000) end) end) end)
+RegisterKeyBind(Key.F6, function() ExecuteInGameThread(function() try("terrain", terrain) end) end)
+P("CollisionProbe loaded. F7 = overlap census (30 m), F6 = terrain trace test.")

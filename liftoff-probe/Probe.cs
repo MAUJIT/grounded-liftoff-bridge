@@ -30,6 +30,46 @@ namespace BridgeProbe
         float nextFlag;
         bool prevIgnore; bool rewiredChanged;
         int tickN;
+        bool blankDone;
+        readonly List<Collider> disabledColliders = new List<Collider>();
+        GameObject ground;
+
+        // Blank world (experimental, memory only): switch off every collider in the scene except the drone's, so Liftoff's map
+        // and its kill volumes no longer matter, and lay one big ground plane that behaves like dirt.
+        void EnterBlank()
+        {
+            float groundY = rb.position.y - 0.05f;
+            if (Physics.Raycast(rb.position + Vector3.up * 0.5f, Vector3.down, out var hit, 5f, ~0, QueryTriggerInteraction.Ignore)) groundY = hit.point.y;
+            int droneLayer = LayerMask.NameToLayer("Drone");
+            var drone = rb.transform.root;
+            int n = 0;
+            foreach (var c in UnityEngine.Object.FindObjectsOfType<Collider>())
+            {
+                if (!c || !c.enabled) continue;
+                if (c.gameObject.layer == droneLayer || c.transform.IsChildOf(drone)) continue;
+                c.enabled = false; disabledColliders.Add(c); n++;
+            }
+            DroneCollisionMaterial mat = null;
+            foreach (var m in Resources.FindObjectsOfTypeAll<DroneCollisionMaterial>()) if (m.name == "TerrainDirtBrown01") { mat = m; break; }
+            ground = new GameObject("BridgeGround");
+            ground.transform.position = new Vector3(rb.position.x, groundY - 1f, rb.position.z);
+            var box = ground.AddComponent<BoxCollider>(); box.size = new Vector3(8000f, 2f, 8000f);
+            var oc = ground.AddComponent<DroneObjectCollider>(); oc.collisionMaterial = mat;
+            if (mat && mat.physicsMaterial) box.material = mat.physicsMaterial;
+            Logger.LogInfo($"blank world: disabled {n} colliders, ground plane at y={groundY:F2} material={(mat ? mat.name : "none")}");
+        }
+
+        void ExitBlank()
+        {
+            if (!blankDone && disabledColliders.Count == 0) return;
+            int n = 0;
+            foreach (var c in disabledColliders) if (c) { c.enabled = true; n++; }
+            disabledColliders.Clear();
+            if (ground) UnityEngine.Object.Destroy(ground);
+            blankDone = false;
+            Logger.LogInfo($"blank world removed: re-enabled {n} colliders");
+        }
+        System.Diagnostics.ProcessPriorityClass prevPriority; int prevFps, prevVsync;
         float lastFpsT, lastFixed; int lastFpsF;
 
         void Awake()
@@ -147,8 +187,19 @@ namespace BridgeProbe
         void UpdateActive()
         {
             bool on = Shm.BridgeActive();
-            if (on != BridgeOn) { BridgeOn = on; Logger.LogInfo("bridge active=" + on); if (!on) MuteCameras(false); }
-            if (on) MuteCameras(true);
+            if (on != BridgeOn)
+            {
+                BridgeOn = on; Logger.LogInfo("bridge active=" + on);
+                if (!on) { MuteCameras(false); try { ExitBlank(); } catch (Exception e) { Logger.LogError("unblank: " + e); } }
+                try
+                {
+                    var proc = System.Diagnostics.Process.GetCurrentProcess();
+                    if (on) { prevPriority = proc.PriorityClass; proc.PriorityClass = System.Diagnostics.ProcessPriorityClass.BelowNormal; prevFps = Application.targetFrameRate; prevVsync = QualitySettings.vSyncCount; }
+                    else { proc.PriorityClass = prevPriority; Application.targetFrameRate = prevFps; QualitySettings.vSyncCount = prevVsync; }
+                }
+                catch (Exception e) { Logger.LogWarning("priority/frame cap: " + e.Message); }
+            }
+            if (on) { MuteCameras(true); Application.targetFrameRate = 100; QualitySettings.vSyncCount = 0; }
             if (!Rewired.ReInput.isReady) return;
             var cfg = Rewired.ReInput.configuration;
             if (on && !rewiredChanged)
@@ -180,6 +231,7 @@ namespace BridgeProbe
             object drone = fmCached != null ? fmCached.CurrentDrone : null;
             if (!ReferenceEquals(drone, lastDrone)) { lastDrone = drone; rb = drone != null ? FindRigidbody(drone) : null; droneCensusDone = false; }
             if (drone != null && !droneCensusDone && rb != null) { droneCensusDone = true; Census(fmCached, drone); }
+            if (BridgeOn && rb && !blankDone) { blankDone = true; try { EnterBlank(); } catch (Exception e) { Logger.LogError("blank: " + e); } }
         }
 
         internal void Publish()
