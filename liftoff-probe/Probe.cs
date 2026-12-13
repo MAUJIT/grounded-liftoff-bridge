@@ -63,7 +63,7 @@ namespace BridgeProbe
         // ---- terrain tiles: Grounded's ground, sampled by the Lua mod, rebuilt here as mesh colliders ----
         const int TS = 8;                       // cells per tile side
         static readonly string TerrPath = System.IO.Path.Combine(Shm.Dir, "terrain.bin");
-        class Tile { public GameObject go; public Mesh mesh; public int hash; public int ti, tj; }
+        class Tile { public GameObject go; public Mesh mesh; public float[] hs; public int ti, tj; }
         readonly Dictionary<long, Tile> tiles = new Dictionary<long, Tile>();
         DroneCollisionMaterial tileMat; bool floorLowered; float floorY; uint lastTerrSeq; float nextTerr;
         bool spawnFixed;
@@ -76,7 +76,7 @@ namespace BridgeProbe
             float best = float.NegativeInfinity;
             foreach (var h in hits) if (h.collider && h.collider.name.StartsWith("BridgeTile")) best = Math.Max(best, h.point.y);
             if (float.IsNegativeInfinity(best)) return;   // tile under the drone not live yet, try again
-            if (rb.velocity.magnitude < 1f && best > rb.position.y - 0.12f)
+            if (rb.velocity.magnitude < 1.5f && best > rb.position.y - 0.12f)
             {
                 var p = rb.position; p.y = best + 0.12f;
                 rb.position = p; rb.transform.position = p; rb.velocity = Vector3.zero; rb.angularVelocity = Vector3.zero;
@@ -84,6 +84,7 @@ namespace BridgeProbe
             }
             spawnFixed = true;
         }
+        void GuardLift() { if (rb) FixSpawn(); }
         static long TKey(int ti, int tj) => ((long)ti << 32) ^ (uint)tj;
         static int FloorDiv(int a, int b) => (int)Math.Floor((double)a / b);
 
@@ -119,26 +120,34 @@ namespace BridgeProbe
             for (int ti = tiMin; ti <= tiMax; ti++)
                 for (int tj = tjMin; tj <= tjMax; tj++)
                 {
-                    bool ok = true; int hash = 17;
-                    for (int a = 0; a <= TS && ok; a++)
+                    int valid = 0; float sum = 0; var hs = new float[(TS + 1) * (TS + 1)];
+                    for (int a = 0; a <= TS; a++)
                         for (int b = 0; b <= TS; b++)
                         {
-                            int i = ti * TS + a, j = tj * TS + b;
-                            float h = H(i, j);
-                            if (h < -1e8f) { ok = false; break; }
-                            // vertex at the sample centre: UE (X,Y) -> Unity (z,x)
-                            verts[a * (TS + 1) + b] = new Vector3((j + 0.5f) * cs, h, (i + 0.5f) * cs);
-                            hash = hash * 31 + (int)(h * 20f);
+                            float h = H(ti * TS + a, tj * TS + b);
+                            hs[a * (TS + 1) + b] = h;
+                            if (h > -1e8f) { valid++; sum += h; }
                         }
-                    if (!ok) continue;
+                    if (valid < 45) continue;           // too many holes: wait for more samples
+                    float mean = sum / valid;
+                    for (int a = 0; a <= TS; a++)
+                        for (int b = 0; b <= TS; b++)
+                        {
+                            int q = a * (TS + 1) + b;
+                            if (hs[q] < -1e8f) hs[q] = mean;
+                            verts[q] = new Vector3((tj * TS + b + 0.5f) * cs, hs[q], (ti * TS + a + 0.5f) * cs);
+                        }
                     var key = TKey(ti, tj);
                     Tile t;
-                    if (tiles.TryGetValue(key, out t) && t.hash == hash) continue;
+                    if (tiles.TryGetValue(key, out t))
+                    {
+                        float maxd = 0; for (int q = 0; q < hs.Length; q++) maxd = Math.Max(maxd, Math.Abs(hs[q] - t.hs[q]));
+                        if (maxd < 0.08f) continue;
+                    }
                     if (t == null)
                     {
-                        t = new Tile { ti = ti, tj = tj, mesh = new Mesh() };
+                        t = new Tile { ti = ti, tj = tj };
                         t.go = new GameObject($"BridgeTile_{ti}_{tj}");
-                        t.go.transform.SetParent(ground.transform.parent, false);
                         var mc = t.go.AddComponent<MeshCollider>();
                         var oc = t.go.AddComponent<DroneObjectCollider>(); oc.collisionMaterial = tileMat;
                         if (tileMat && tileMat.physicsMaterial) mc.material = tileMat.physicsMaterial;
@@ -152,9 +161,10 @@ namespace BridgeProbe
                             tris[k++] = v00; tris[k++] = v10; tris[k++] = v01;
                             tris[k++] = v10; tris[k++] = v11; tris[k++] = v01;
                         }
-                    t.mesh.Clear(); t.mesh.vertices = verts; t.mesh.triangles = tris;
-                    var col = t.go.GetComponent<MeshCollider>(); col.sharedMesh = null; col.sharedMesh = t.mesh;
-                    t.hash = hash; built++;
+                    var nm = new Mesh(); nm.vertices = (Vector3[])verts.Clone(); nm.triangles = tris;
+                    var col = t.go.GetComponent<MeshCollider>(); col.sharedMesh = nm;   // swap, never leave the collider empty
+                    if (t.mesh) UnityEngine.Object.Destroy(t.mesh);
+                    t.mesh = nm; t.hs = hs; built++;
                 }
             // drop tiles well outside the window
             var drop = new List<long>();
@@ -274,6 +284,7 @@ namespace BridgeProbe
                 nextFlag = Time.unscaledTime + 0.25f;
                 try { UpdateActive(); } catch (Exception e) { Logger.LogError("active: " + e.Message); }
             }
+            if (BridgeOn && tiles.Count > 0 && Time.unscaledTime < guardUntil) { try { GuardLift(); } catch (Exception e) { Logger.LogError("guard: " + e.Message); } }
             if (BridgeOn) { try { TerrainUpdate(); } catch (Exception e) { Logger.LogError("terrain: " + e); } }
             if (Time.unscaledTime < nextTick) return;
             nextTick = Time.unscaledTime + (BridgeOn ? 2f : 10f);
@@ -327,22 +338,31 @@ namespace BridgeProbe
             }
         }
 
+        float nextFind, nextCam; float guardUntil; bool resetting;
         void RefreshDrone()
         {
-            if (Time.unscaledTime < nextFm) return;
-            nextFm = Time.unscaledTime + 0.5f;
-            fmCached = UnityEngine.Object.FindObjectOfType<FlightManager>();
-            if (!flightCam)
-                foreach (var c in Resources.FindObjectsOfTypeAll<Camera>()) if (c.name == "FlightCamera" && c.gameObject.scene.IsValid()) { flightCam = c; break; }
-            if (fmCached != null && !subscribed)
+            // cheap every frame: no scene-wide searches unless something is missing (they cost milliseconds with 140k colliders)
+            if (!fmCached && Time.unscaledTime >= nextFind) { nextFind = Time.unscaledTime + 1f; fmCached = UnityEngine.Object.FindObjectOfType<FlightManager>(); subscribed = false; }
+            if (fmCached && !subscribed)
             {
                 subscribed = true;
                 fmCached.onPlayerDroneArmed += () => { armed = true; crashed = false; };
                 fmCached.onDroneCrashed += () => { crashed = true; };
-                fmCached.onDroneResetStart += () => { armed = false; crashed = false; };
+                fmCached.onDroneResetStart += () => { armed = false; crashed = false; resetting = true; };
+                fmCached.onDroneResetDone += () => { resetting = false; guardUntil = Time.unscaledTime + 5f; };
             }
-            object drone = fmCached != null ? fmCached.CurrentDrone : null;
-            if (!ReferenceEquals(drone, lastDrone)) { lastDrone = drone; rb = drone != null ? FindRigidbody(drone) : null; droneCensusDone = false; }
+            object drone = fmCached ? fmCached.CurrentDrone : null;
+            if (!ReferenceEquals(drone, lastDrone))
+            {
+                lastDrone = drone; rb = drone != null ? FindRigidbody(drone) : null; droneCensusDone = BridgeOn; flightCam = null;
+                if (rb) guardUntil = Time.unscaledTime + 5f;
+            }
+            if (!flightCam && rb && Time.unscaledTime >= nextCam)
+            {
+                nextCam = Time.unscaledTime + 0.5f;
+                foreach (var c in rb.transform.root.GetComponentsInChildren<Camera>(true)) if (c.name == "FlightCamera") { flightCam = c; break; }
+                if (!flightCam) foreach (var c in Resources.FindObjectsOfTypeAll<Camera>()) if (c.name == "FlightCamera" && c.gameObject.scene.IsValid()) { flightCam = c; break; }
+            }
             if (drone != null && !droneCensusDone && rb != null) { droneCensusDone = true; Census(fmCached, drone); }
             if (BridgeOn && rb && !blankDone) { blankDone = true; try { EnterBlank(); } catch (Exception e) { Logger.LogError("blank: " + e); } }
         }
@@ -365,8 +385,9 @@ namespace BridgeProbe
                     PoseMath.ToUe(dv.x, dv.y, dv.z, out s.VX, out s.VY, out s.VZ);
                     PoseMath.ToUe(dw.x, dw.y, dw.z, out s.WX, out s.WY, out s.WZ);
                     s.Mass = rb.mass;
-                    s.Flags = 1u | (armed ? 2u : 0u) | (crashed ? 4u : 0u);
+                    s.Flags = 1u | (armed ? 2u : 0u) | (crashed ? 4u : 0u) | (resetting ? 8u : 0u);
                 }
+                if (!(rb && flightCam) && resetting) s.Flags = 8u;
                 shm.Write(s);
             }
             catch (Exception e) { if (tickN++ < 3) Logger.LogError("publish: " + e); }

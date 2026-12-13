@@ -119,7 +119,7 @@ local function terrainStep(st, k, ca, sa)
     if not T then T = { h = {}, seq = 0, lastPub = 0, ci = 0, cj = 0 }; S.terr = T end
     local C, N = TERR.C, TERR.N
     T.ci, T.cj = math.floor(st.cx / C), math.floor(st.cy / C)
-    local wc = UEH.GetWorldContextObject()
+    local wc = S.pc   -- UEH.GetWorldContextObject() searches all objects every call (~30 ms); the controller works as a context
     local done, tried = 0, 0
     local range = math.floor(N / 2)
     for _, o in ipairs(terrOffsets) do
@@ -182,6 +182,15 @@ local function step()
         S.lastWhy = why
         return
     end
+    local resetting = math.floor(st.flags / 8) % 2 == 1
+    if resetting ~= (S.faded or false) then
+        S.faded = resetting
+        pcall(function()
+            local cm = S.pc.PlayerCameraManager
+            if resetting then cm:StartCameraFade(0.0, 1.0, 0.25, { R = 0, G = 0, B = 0, A = 1 }, false, true)
+            else cm:StartCameraFade(1.0, 0.0, 0.5, { R = 0, G = 0, B = 0, A = 1 }, false, false) end
+        end)
+    end
     if st.flags % 2 == 0 then S.noDrone = true return end
     S.noDrone = false
     if S.lastT ~= st.t then S.lastT = st.t; S.lastNew = now end
@@ -225,7 +234,9 @@ local function step()
     local h = math.deg(2 * math.atan(math.tan(v / 2) * CFG.aspect))
     if h > CFG.max_hfov then h = CFG.max_hfov elseif h < 5 then h = 5 end
     S.cam.CameraComponent.FieldOfView = h
+    local tt0 = os.clock()
     if CFG.terrain then local ok, e = pcall(terrainStep, st, k, ca, sa); if not ok and not S.terrErr then S.terrErr = true; log('terrain error: %s', tostring(e)) end end
+    S.terrMs = (S.terrMs or 0) + (os.clock() - tt0) * 1000
 
     S.frames = (S.frames or 0) + 1
     local dt = (os.clock() - t0) * 1000
@@ -234,16 +245,17 @@ local function step()
     S.winN = (S.winN or 0) + 1
     S.winFrame0 = S.winFrame0 or st.frame
     if now - (S.lastLog or 0) > 5 then
-        log("flying: cam=(%.0f,%.0f,%.0f) rot=(%.1f,%.1f,%.1f) hfov=%.0f frames=%d | step avg %.2f ms max %.2f ms, %.0f steps/s, liftoff %.0f fps",
-            px, py, pz, st.pitch, st.yaw + S.yawOff, st.roll, h, S.frames, S.sumMs / S.winN, S.maxMs or 0, S.winN / math.max(now - (S.lastLog or now - 5), 0.1),
+        log("flying: cam=(%.0f,%.0f,%.0f) rot=(%.1f,%.1f,%.1f) hfov=%.0f frames=%d | step avg %.2f ms (terrain %.2f) max %.2f ms, %.0f steps/s, liftoff %.0f fps",
+            px, py, pz, st.pitch, st.yaw + S.yawOff, st.roll, h, S.frames, S.sumMs / S.winN, (S.terrMs or 0) / S.winN, S.maxMs or 0, S.winN / math.max(now - (S.lastLog or now - 5), 0.1),
             (st.frame - S.winFrame0) / math.max(now - (S.lastLog or now - 5), 0.1))
-        S.lastLog, S.sumMs, S.maxMs, S.winN, S.winFrame0 = now, 0, 0, 0, st.frame
+        S.lastLog, S.sumMs, S.maxMs, S.winN, S.winFrame0, S.terrMs = now, 0, 0, 0, st.frame, 0
         if CFG.hide_hud and S.hud and S.hud:IsValid() and S.hud:GetVisibility() ~= 1 then S.hud:SetVisibility(1) end
     end
 end
 
 -- ---------- start / stop ----------
 local function restore()
+    if S.faded then pcall(function() S.pc.PlayerCameraManager:StopCameraFade() end) end
     local pc = S.pc
     if S.cam and S.cam:IsValid() then
         if pc and pc:IsValid() and S.pawn and S.pawn:IsValid() then

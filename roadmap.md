@@ -97,6 +97,11 @@ A small Windows app (.NET, one window plus tray icon) so a test or a flight sess
   asset route); research first.
 - Optional analog look (noise, chroma bleed, row glitches), off by default.
 
+## Step 6b: Fade to black on reset (built, untested)
+
+When the reset button is pressed, Grounded's screen fades to black like Liftoff's own reset, then fades back in when the
+new drone exists (plugin flag bit3 -> `StartCameraFade`).
+
 ## Step 7b: Liftoff's own UI (mirrored, not rebuilt)
 
 Everything Liftoff draws for the pilot should appear in Grounded as-is: stick overlay, prop edges in the frame,

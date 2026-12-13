@@ -288,3 +288,17 @@ all undone when the bridge stops). Untested.
   Pawn-ignoring hits) in Liftoff-axis coordinates and writes `terrain.bin` (header 'TRN1', seq, i0, j0, N, cell, N*N f32 heights,
   seq). The plugin builds 8x8-cell MeshCollider tiles (shared edge vertices) with the dirt material; the flat plane drops 300 m once
   4 tiles exist and stays as a safety floor.
+
+## Run 6 (2026-12-13): why it stuttered and fell
+- Lua step cost stayed 32 ms (25 Hz camera = the "low fps" feel, game thread bound, CPU/GPU <40%) even after the 3 ms
+  terrain budget: `UEH.GetWorldContextObject()` was called every step and searches objects each call. Now the player
+  controller is used as the world context. Terrain time is logged separately ("terrain x ms").
+- Random hitches with no input: plugin `RefreshDrone` ran `FindObjectOfType<FlightManager>` (and sometimes
+  `FindObjectsOfTypeAll<Camera>`) every 0.5 s with 141k colliders in the scene; census also re-ran on each respawn. Now only when
+  something is missing; camera found under the drone's own hierarchy.
+- Falls: every fall happened at the spawn point. Liftoff's reset destroys and rebuilds the drone at the original spawn height,
+  which is inside Grounded's real ground (the earlier lift only ran once). Now every new drone gets 5 s of guard: while it is
+  at rest and below the tile surface it is lifted onto it each frame. Tile rebuilds swap in a new Mesh instead of nulling the
+  collider, skip changes under 8 cm, and tolerate holes (>=45 of 81 vertices valid, rest = mean).
+- Reset fade: plugin flag bit3 (`resetting`, set on `onDroneResetStart`, cleared on `onDroneResetDone`); Lua runs
+  `PlayerCameraManager:StartCameraFade` to black (0.25 s, held) and back (0.5 s). Untested.
