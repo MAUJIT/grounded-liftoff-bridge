@@ -18,6 +18,12 @@ seen running.
 Game versions seen: Grounded Steam build `18247588` (app 962130); Liftoff is Mono (no
 `GameAssembly.dll`), so BepInEx 5 applies.
 
+## BepInEx install [confirmed]
+
+BepInEx 5.4.23.6 (win x64, official GitHub release, sha256 verified) installed in the Liftoff root
+(`winhttp.dll`, `doorstop_config.ini`, `BepInEx\`). First launch loaded it under Unity 2022.3.62, Mono (CLR 4.0.30319),
+chainloader OK, 0 plugins. Log: `BepInEx\LogOutput.log`. Remove by deleting those files.
+
 ## Backups (done before any game contact)
 
 `work/backups/`: `SavedGames_Grounded.tar`, `Maine_Config/`, `Liftoff_LocalLow/`. Note that Liftoff
