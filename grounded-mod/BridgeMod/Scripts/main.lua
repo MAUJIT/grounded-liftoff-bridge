@@ -171,6 +171,119 @@ local function terrainStep(st, k, ca, sa)
     end
 end
 
+
+-- ---------- creatures: publish nearby capsules so the drone can hit them (bugs.bin, 'BUG1') ----------
+local BUGS = { enabled = true, max = 24, radius_cm = 6000, every = 0.1, budget_ms = 2 }
+local BUGS_PATH = (os.getenv("LOCALAPPDATA") or ".") .. "/grounded-liftoff-bridge/bugs.bin"
+local creatures = {}   -- address -> { obj = , r = , hh = }
+local function addCreature(obj)
+    local ok = pcall(function()
+        if obj and obj:IsValid() then creatures[obj:GetAddress()] = creatures[obj:GetAddress()] or { obj = obj } end
+    end)
+end
+NotifyOnNewObject("/Script/Maine.SurvivalCreature", function(obj) addCreature(obj) end)
+
+local function bugsStep(st, k, ca, sa)
+    if not BUGS.enabled then return end
+    local B = S.bugs
+    if not B then
+        B = { last = 0, seq = 0 }
+        S.bugs = B
+        local ok, all = pcall(FindAllOf, "SurvivalCreature")
+        if ok and all then for _, o in ipairs(all) do addCreature(o) end end
+        log("bugs: %d creatures known", (function() local n = 0 for _ in pairs(creatures) do n = n + 1 end return n end)())
+    end
+    local now = os.clock()
+    if now - B.last < BUGS.every then return end
+    B.last = now
+    local t0 = os.clock()
+    local px = S.base.x + ((st.cx - S.ref.x) * ca - (st.cy - S.ref.y) * sa) * k
+    local py = S.base.y + ((st.cx - S.ref.x) * sa + (st.cy - S.ref.y) * ca) * k
+    local recs, n = {}, 0
+    local dead = {}
+    local r2 = BUGS.radius_cm * BUGS.radius_cm
+    for addr, c in pairs(creatures) do
+        local obj = c.obj
+        if not (obj and obj:IsValid()) then dead[#dead + 1] = addr
+        else
+            local ok, rec = pcall(function()
+                if obj == S.pawn then return nil end
+                local l = obj:K2_GetActorLocation()
+                local dx, dy = l.X - px, l.Y - py
+                if dx * dx + dy * dy > r2 then return nil end
+                if not c.r then
+                    local cap = obj.CapsuleComponent
+                    c.r, c.hh = cap:GetScaledCapsuleRadius(), cap:GetScaledCapsuleHalfHeight()
+                end
+                local rx, ry = (l.X - S.base.x) / k, (l.Y - S.base.y) / k
+                local lx, ly = rx * ca + ry * sa, -rx * sa + ry * ca
+                return string.pack("<I8ffffff", addr, S.ref.x + lx, S.ref.y + ly, S.ref.z + (l.Z - S.base.z) / k, c.r / k, c.hh / k, 0)
+            end)
+            if ok and rec then recs[#recs + 1] = rec; n = n + 1 end
+            if n >= BUGS.max or (os.clock() - t0) * 1000 > BUGS.budget_ms then break end
+        end
+    end
+    for _, a in ipairs(dead) do creatures[a] = nil end
+    B.seq = B.seq + 2
+    local data = string.pack("<I4I4I4", 0x31475542, B.seq, n) .. table.concat(recs) .. string.pack("<I4", B.seq)
+    if not B.f then
+        B.f = io.open(BUGS_PATH, "wb"); if B.f then B.f:close() end
+        B.f = io.open(BUGS_PATH, "r+b"); if B.f then B.f:setvbuf("no") end
+    end
+    if B.f then
+        B.f:seek("set", 0); B.f:write(data)
+        if #data < (B.lastLen or 0) then B.f:write(string.rep("\0", (B.lastLen or 0) - #data)) end
+        B.lastLen = #data
+    end
+end
+
+
+-- ---------- visible barrier: a ring of tall posts at the edge of the flyable area (the plugin builds the matching wall) ----------
+local BAR = { enabled = true, radius_m = 60, posts = 48, height_cm = 3000, thickness = 0.35 }
+local function barrierSpawn(k, ca, sa)
+    if not BAR.enabled then return end
+    S.posts = {}
+    local mesh = StaticFindObject("/Engine/BasicShapes/Cylinder.Cylinder")
+    if not (mesh and mesh:IsValid()) then
+        local ok, m = pcall(function() return LoadAsset and LoadAsset("/Engine/BasicShapes/Cylinder.Cylinder") end)
+        mesh = ok and m or nil
+    end
+    if not (mesh and mesh:IsValid()) then log("barrier: cylinder mesh not found, no visible barrier") return end
+    local world = UEH.GetWorld()
+    local cls = StaticFindObject("/Script/Engine.StaticMeshActor")
+    for i = 1, BAR.posts do
+        local a = world:SpawnActor(cls, { X = S.base.x, Y = S.base.y, Z = S.base.z }, { Pitch = 0, Yaw = 0, Roll = 0 })
+        if a and a:IsValid() then
+            pcall(function()
+                local c = a.StaticMeshComponent
+                c:SetMobility(2)
+                c:SetStaticMesh(mesh)
+                c:SetCollisionEnabled(0)
+                a:SetActorScale3D({ X = BAR.thickness, Y = BAR.thickness, Z = BAR.height_cm / 100 })
+            end)
+            S.posts[#S.posts + 1] = a
+        end
+    end
+    log("barrier: %d posts spawned", #S.posts)
+end
+local function barrierPlace(k, ca, sa)
+    if not S.posts or not S.barRef then return end
+    local R = BAR.radius_m
+    for i, a in ipairs(S.posts) do
+        if a and a:IsValid() then
+            local th = (i - 1) / BAR.posts * 2 * math.pi
+            local lx, ly = S.barRef.x - S.ref.x + R * math.cos(th), S.barRef.y - S.ref.y + R * math.sin(th)
+            local ux = S.base.x + (lx * ca - ly * sa) * k
+            local uy = S.base.y + (lx * sa + ly * ca) * k
+            a:K2_SetActorLocation({ X = ux, Y = uy, Z = S.base.z + BAR.height_cm / 2 - 500 }, false, {}, true)
+        end
+    end
+end
+local function barrierClear()
+    if S.posts then for _, a in ipairs(S.posts) do pcall(function() if a:IsValid() then a:K2_DestroyActor() end end) end end
+    S.posts = nil
+end
+
 -- ---------- per-frame update (game thread) ----------
 local function step()
     if not S.running then return end
@@ -214,6 +327,7 @@ local function step()
                    y = loc.Y + math.sin(rad(yawP)) * CFG.start_forward,
                    z = loc.Z - half }
         S.yawOff = yawP - st.yaw
+        S.needBar = true
         log("reference set: base=(%.0f,%.0f,%.0f) cm yawOff=%.1f deg; liftoff cam=(%.2f,%.2f,%.2f) m yaw=%.1f",
             S.base.x, S.base.y, S.base.z, S.yawOff, st.cx, st.cy, st.cz, st.yaw)
     end
@@ -234,9 +348,15 @@ local function step()
     local h = math.deg(2 * math.atan(math.tan(v / 2) * CFG.aspect))
     if h > CFG.max_hfov then h = CFG.max_hfov elseif h < 5 then h = 5 end
     S.cam.CameraComponent.FieldOfView = h
+    if S.needBar then
+        S.needBar = false
+        if not S.posts then S.barRef = { x = S.ref.x, y = S.ref.y }; local okb, eb = pcall(barrierSpawn, k, ca, sa); if not okb then log('barrier error: %s', tostring(eb)) end end
+        pcall(barrierPlace, k, ca, sa)
+    end
     local tt0 = os.clock()
     if CFG.terrain then local ok, e = pcall(terrainStep, st, k, ca, sa); if not ok and not S.terrErr then S.terrErr = true; log('terrain error: %s', tostring(e)) end end
     S.terrMs = (S.terrMs or 0) + (os.clock() - tt0) * 1000
+    if BUGS.enabled then local okb, eb = pcall(bugsStep, st, k, ca, sa); if not okb and not S.bugErr then S.bugErr = true; log('bugs error: %s', tostring(eb)) end end
 
     S.frames = (S.frames or 0) + 1
     local dt = (os.clock() - t0) * 1000
@@ -280,7 +400,9 @@ local function stop(reason)
     try("restore", restore)
     if rf then rf:close(); rf = nil end
     if S.terr and S.terr.f then S.terr.f:close() end
-    os.remove(TERR_PATH)
+    if S.bugs and S.bugs.f then S.bugs.f:close() end
+    barrierClear()
+    os.remove(TERR_PATH); os.remove(BUGS_PATH)
     S.cam, S.ref, S.base, S.hud, S.slm = nil, nil, nil, nil, nil
     S.lockedInput, S.pausedSave, S.damagePrev, S.hudPrev = nil, nil, nil, nil
     log("stopped; view, input, HUD, autosave and damage flag restored")
@@ -346,6 +468,42 @@ local function start()
         return false
     end)
 end
+
+-- ---------- launcher interface: command.txt in, status.txt out (all in the bridge folder) ----------
+local CMD    = DIR .. "command.txt"
+local STATUS = DIR .. "status.txt"
+local function writeStatus(world)
+    local f = io.open(STATUS, "w")
+    if f then
+        f:write(string.format("running=%d\nworld=%d\nfaded=%d\ntime=%d\n", S.running and 1 or 0, world and 1 or 0, (S.faded and 1) or 0, os.time()))
+        f:close()
+    end
+end
+LoopAsync(500, function()
+    local f = io.open(CMD, "r")
+    if f then
+        local c = f:read("*l"); f:close(); os.remove(CMD)
+        if c == "start" then ExecuteInGameThread(function() try("start", start) end)
+        elseif c == "stop" then ExecuteInGameThread(function() stop("launcher") end)
+        elseif c == "rezero" and S.running then S.rezero = true end
+    end
+    return false
+end)
+local statusTick = 0
+LoopAsync(1000, function()
+    statusTick = statusTick + 1
+    if S.running then writeStatus(true)
+    elseif statusTick % 2 == 0 then
+        ExecuteInGameThread(function()
+            local ok, world = pcall(function()
+                local pc = FindFirstOf("PlayerController")
+                return pc and pc:IsValid() and pc.Pawn and pc.Pawn:IsValid()
+            end)
+            writeStatus(ok and world)
+        end)
+    end
+    return false
+end)
 
 RegisterKeyBind(Key.F8, function()
     ExecuteInGameThread(function()

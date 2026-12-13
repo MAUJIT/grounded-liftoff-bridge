@@ -57,6 +57,7 @@ namespace BridgeProbe
             var oc = ground.AddComponent<DroneObjectCollider>(); oc.collisionMaterial = mat;
             if (mat && mat.physicsMaterial) box.material = mat.physicsMaterial;
             tileMat = mat;
+            BuildWall(new Vector3(rb.position.x, groundY, rb.position.z), 60f, 48, mat);
             Logger.LogInfo($"blank world: disabled {n} colliders, ground plane at y={groundY:F2} material={(mat ? mat.name : "none")}");
         }
 
@@ -179,8 +180,83 @@ namespace BridgeProbe
             if (built > 0 && (tiles.Count < 6 || Time.frameCount % 10 == 0)) Logger.LogInfo($"terrain: built {built} tiles, {tiles.Count} live");
         }
 
+        // ---- creatures: kinematic capsules published by the Grounded mod (bugs.bin) ----
+        static readonly string BugsPath = System.IO.Path.Combine(Shm.Dir, "bugs.bin");
+        readonly Dictionary<ulong, Rigidbody> bugs = new Dictionary<ulong, Rigidbody>();
+        float nextBugs; uint lastBugSeq;
+        void BugsUpdate()
+        {
+            if (Time.unscaledTime < nextBugs) return;
+            nextBugs = Time.unscaledTime + 0.05f;
+            byte[] d;
+            try
+            {
+                using (var f = new System.IO.FileStream(BugsPath, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite))
+                { d = new byte[f.Length]; int off = 0; while (off < d.Length) { int r = f.Read(d, off, d.Length - off); if (r <= 0) break; off += r; } }
+            }
+            catch { return; }
+            if (d.Length < 16 || BitConverter.ToUInt32(d, 0) != 0x31475542u) return;
+            uint seq = BitConverter.ToUInt32(d, 4); int n = BitConverter.ToInt32(d, 8);
+            if (n < 0 || n > 64 || d.Length < 12 + n * 32 + 4) return;
+            if (BitConverter.ToUInt32(d, 12 + n * 32) != seq || seq == lastBugSeq) return;
+            lastBugSeq = seq;
+            var seen = new HashSet<ulong>();
+            for (int i = 0; i < n; i++)
+            {
+                int o = 12 + i * 32;
+                ulong id = BitConverter.ToUInt64(d, o);
+                float ex = BitConverter.ToSingle(d, o + 8), ey = BitConverter.ToSingle(d, o + 12), ez = BitConverter.ToSingle(d, o + 16);
+                float r = BitConverter.ToSingle(d, o + 20), hh = BitConverter.ToSingle(d, o + 24);
+                var pos = new Vector3(ey, ez, ex);   // UE axes -> Unity
+                seen.Add(id);
+                Rigidbody body;
+                if (!bugs.TryGetValue(id, out body) || !body)
+                {
+                    var go = new GameObject("BridgeBug_" + id);
+                    go.transform.position = pos;
+                    var cap = go.AddComponent<CapsuleCollider>(); cap.direction = 1;
+                    var oc = go.AddComponent<DroneObjectCollider>(); oc.collisionMaterial = tileMat;
+                    body = go.AddComponent<Rigidbody>(); body.isKinematic = true; body.useGravity = false;
+                    bugs[id] = body;
+                }
+                var cc = body.GetComponent<CapsuleCollider>();
+                cc.radius = Mathf.Max(0.02f, r); cc.height = Mathf.Max(cc.radius * 2f, hh * 2f);
+                body.MovePosition(pos);
+            }
+            var gone = new List<ulong>();
+            foreach (var kv in bugs) if (!seen.Contains(kv.Key)) gone.Add(kv.Key);
+            foreach (var id in gone) { if (bugs[id]) UnityEngine.Object.Destroy(bugs[id].gameObject); bugs.Remove(id); }
+        }
+        void ClearBugs() { foreach (var b in bugs.Values) if (b) UnityEngine.Object.Destroy(b.gameObject); bugs.Clear(); lastBugSeq = 0; }
+
+
+        GameObject wall;
+        // Invisible boundary: a ring of boxes (radius must match BAR.radius_m in the Lua mod) plus a ceiling. Replaces the
+        // map's kill volumes, which are disabled with all other colliders.
+        void BuildWall(Vector3 centre, float radius, int segs, DroneCollisionMaterial mat)
+        {
+            wall = new GameObject("BridgeWall"); wall.transform.position = centre;
+            float chord = 2f * Mathf.PI * radius / segs * 1.15f;
+            for (int i = 0; i < segs; i++)
+            {
+                float th = i / (float)segs * 2f * Mathf.PI;
+                // Lua: UE (X,Y) = (cos, sin) -> Unity (x=sin, z=cos)
+                var dir = new Vector3(Mathf.Sin(th), 0f, Mathf.Cos(th));
+                var seg = new GameObject("seg" + i); seg.transform.SetParent(wall.transform, false);
+                seg.transform.localPosition = dir * radius + Vector3.up * 40f;
+                seg.transform.rotation = Quaternion.LookRotation(dir, Vector3.up);
+                var bc = seg.AddComponent<BoxCollider>(); bc.size = new Vector3(chord, 400f, 2f);
+                var oc = seg.AddComponent<DroneObjectCollider>(); oc.collisionMaterial = mat;
+            }
+            var ceil = new GameObject("ceil"); ceil.transform.SetParent(wall.transform, false); ceil.transform.localPosition = Vector3.up * 130f;
+            var cb = ceil.AddComponent<BoxCollider>(); cb.size = new Vector3(radius * 2.2f, 2f, radius * 2.2f);
+            var oc2 = ceil.AddComponent<DroneObjectCollider>(); oc2.collisionMaterial = mat;
+        }
+
         void ExitBlank()
         {
+            if (wall) UnityEngine.Object.Destroy(wall);
+            ClearBugs();
             foreach (var t in tiles.Values) { if (t.go) UnityEngine.Object.Destroy(t.go); if (t.mesh) UnityEngine.Object.Destroy(t.mesh); }
             tiles.Clear(); lastTerrSeq = 0; floorLowered = false; spawnFixed = false;
             if (!blankDone && disabledColliders.Count == 0) return;
@@ -285,6 +361,7 @@ namespace BridgeProbe
                 try { UpdateActive(); } catch (Exception e) { Logger.LogError("active: " + e.Message); }
             }
             if (BridgeOn && tiles.Count > 0 && Time.unscaledTime < guardUntil) { try { GuardLift(); } catch (Exception e) { Logger.LogError("guard: " + e.Message); } }
+            if (BridgeOn && ground) { try { BugsUpdate(); } catch (Exception e) { Logger.LogError("bugs: " + e.Message); } }
             if (BridgeOn) { try { TerrainUpdate(); } catch (Exception e) { Logger.LogError("terrain: " + e); } }
             if (Time.unscaledTime < nextTick) return;
             nextTick = Time.unscaledTime + (BridgeOn ? 2f : 10f);
