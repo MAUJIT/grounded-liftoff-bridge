@@ -312,3 +312,11 @@ while the bridge is on.
 - Launcher: `launcher/`, `dotnet build -c Release` -> `work/launcher-build/GroundedLiftoffLauncher.exe`.
 - Auto Free Flight in Liftoff: not done. Level data comes from `FreeFlightDummyLevelProvider` + `PopupQuickSinglePlayerPlaySetup`
   (obfuscated, session data classes `FreeFlightSessionData`); needs a dedicated research pass.
+
+## Run 8: Grounded crashed at startup (2026-12-13 ~02:45)
+Four launches in a row crashed ~1 s after UE4SS printed "Event loop start" (minidumps `%LOCALAPPDATA%\Maine\Saved\Logs\unreal-*.dmp`;
+UE4SS.log ends right after the mod loads). The only change since the last good launch was in BridgeMod's load-time code: a
+`NotifyOnNewObject("/Script/Maine.SurvivalCreature")` registered at load and a `LoopAsync` status loop that called `FindFirstOf` through
+`ExecuteInGameThread` during engine startup. Both moved: creature hook is registered on first FPV start, status uses the controller seen by
+the existing PlayerController hook. Unconfirmed until the next launch. Fallback if it still crashes: set `BridgeMod : 0` in `ue4ss\Mods\mods.txt`
+and bisect (the Lua file is in git history).

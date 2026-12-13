@@ -181,7 +181,7 @@ local function addCreature(obj)
         if obj and obj:IsValid() then creatures[obj:GetAddress()] = creatures[obj:GetAddress()] or { obj = obj } end
     end)
 end
-NotifyOnNewObject("/Script/Maine.SurvivalCreature", function(obj) addCreature(obj) end)
+local creatureHooked = false
 
 local function bugsStep(st, k, ca, sa)
     if not BUGS.enabled then return end
@@ -189,6 +189,7 @@ local function bugsStep(st, k, ca, sa)
     if not B then
         B = { last = 0, seq = 0 }
         S.bugs = B
+        if not creatureHooked then creatureHooked = true; pcall(NotifyOnNewObject, "/Script/Maine.SurvivalCreature", function(obj) addCreature(obj) end) end
         local ok, all = pcall(FindAllOf, "SurvivalCreature")
         if ok and all then for _, o in ipairs(all) do addCreature(o) end end
         log("bugs: %d creatures known", (function() local n = 0 for _ in pairs(creatures) do n = n + 1 end return n end)())
@@ -489,18 +490,13 @@ LoopAsync(500, function()
     end
     return false
 end)
-local statusTick = 0
+local worldPc = nil
+NotifyOnNewObject("/Script/Engine.PlayerController", function(pc) worldPc = pc end)
 LoopAsync(1000, function()
-    statusTick = statusTick + 1
     if S.running then writeStatus(true)
-    elseif statusTick % 2 == 0 then
-        ExecuteInGameThread(function()
-            local ok, world = pcall(function()
-                local pc = FindFirstOf("PlayerController")
-                return pc and pc:IsValid() and pc.Pawn and pc.Pawn:IsValid()
-            end)
-            writeStatus(ok and world)
-        end)
+    else
+        local ok, world = pcall(function() return worldPc ~= nil and worldPc:IsValid() and worldPc.Pawn ~= nil and worldPc.Pawn:IsValid() end)
+        writeStatus(ok and world)
     end
     return false
 end)
