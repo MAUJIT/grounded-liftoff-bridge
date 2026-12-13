@@ -6,10 +6,10 @@ The steps to do once on the dev PC before development starts. Steps 1–4 are sa
 
 Install these, then reboot:
 
-- **Visual Studio 2022 Build Tools** (or Community) with the **Desktop development with C++** workload. This builds the UE4SS mod. https://visualstudio.microsoft.com/downloads/
-- **.NET 8 SDK** (only the runtime is installed now). This builds the Liftoff plugin.
+- **Visual Studio 2026 Community** with the **Desktop development with C++** workload. In the installer's Individual components tab, also tick **MSVC v143 build tools** as a fallback, in case the UE4SS build prefers the older toolset. This builds the UE4SS mod. https://visualstudio.microsoft.com/downloads/
+- **.NET 10 SDK** (only a runtime is installed now; .NET 8 reached end of support on 2026-11-10). This builds the Liftoff plugin, which targets .NET Framework 4.x for BepInEx 5.
   ```powershell
-  winget install Microsoft.DotNet.SDK.8
+  winget install Microsoft.DotNet.SDK.10
   ```
 - **ILSpy command line**, for decompiling Liftoff's code into `work/`:
   ```powershell
