@@ -49,18 +49,111 @@ namespace BridgeProbe
                 if (c.gameObject.layer == droneLayer || c.transform.IsChildOf(drone)) continue;
                 c.enabled = false; disabledColliders.Add(c); n++;
             }
-            DroneCollisionMaterial mat = null;
+            DroneCollisionMaterial mat = null; floorLowered = false; floorY = groundY - 1f;
             foreach (var m in Resources.FindObjectsOfTypeAll<DroneCollisionMaterial>()) if (m.name == "TerrainDirtBrown01") { mat = m; break; }
             ground = new GameObject("BridgeGround");
             ground.transform.position = new Vector3(rb.position.x, groundY - 1f, rb.position.z);
             var box = ground.AddComponent<BoxCollider>(); box.size = new Vector3(8000f, 2f, 8000f);
             var oc = ground.AddComponent<DroneObjectCollider>(); oc.collisionMaterial = mat;
             if (mat && mat.physicsMaterial) box.material = mat.physicsMaterial;
+            tileMat = mat;
             Logger.LogInfo($"blank world: disabled {n} colliders, ground plane at y={groundY:F2} material={(mat ? mat.name : "none")}");
+        }
+
+        // ---- terrain tiles: Grounded's ground, sampled by the Lua mod, rebuilt here as mesh colliders ----
+        const int TS = 8;                       // cells per tile side
+        static readonly string TerrPath = System.IO.Path.Combine(Shm.Dir, "terrain.bin");
+        class Tile { public GameObject go; public Mesh mesh; public int hash; public int ti, tj; }
+        readonly Dictionary<long, Tile> tiles = new Dictionary<long, Tile>();
+        DroneCollisionMaterial tileMat; bool floorLowered; float floorY; uint lastTerrSeq; float nextTerr;
+        static long TKey(int ti, int tj) => ((long)ti << 32) ^ (uint)tj;
+        static int FloorDiv(int a, int b) => (int)Math.Floor((double)a / b);
+
+        void TerrainUpdate()
+        {
+            if (Time.unscaledTime < nextTerr || !ground) return;
+            nextTerr = Time.unscaledTime + 0.2f;
+            byte[] d;
+            try
+            {
+                using (var f = new System.IO.FileStream(TerrPath, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite))
+                { d = new byte[f.Length]; int off = 0; while (off < d.Length) { int r = f.Read(d, off, d.Length - off); if (r <= 0) break; off += r; } }
+            }
+            catch { return; }
+            if (d.Length < 28) return;
+            if (BitConverter.ToUInt32(d, 0) != 0x314E5254u) return;
+            uint seq = BitConverter.ToUInt32(d, 4);
+            int i0 = BitConverter.ToInt32(d, 8), j0 = BitConverter.ToInt32(d, 12), n = BitConverter.ToInt32(d, 16);
+            float cs = BitConverter.ToSingle(d, 20);
+            if (n <= 0 || n > 256 || d.Length != 24 + n * n * 4 + 4) return;
+            if (BitConverter.ToUInt32(d, d.Length - 4) != seq || seq == lastTerrSeq) return;
+            lastTerrSeq = seq;
+            Func<int, int, float> H = (i, j) =>
+            {
+                int a = i - i0, b = j - j0;
+                if (a < 0 || b < 0 || a >= n || b >= n) return -1e9f;
+                return BitConverter.ToSingle(d, 24 + (a * n + b) * 4);
+            };
+            int built = 0;
+            int tiMin = FloorDiv(i0, TS), tiMax = FloorDiv(i0 + n - 1, TS), tjMin = FloorDiv(j0, TS), tjMax = FloorDiv(j0 + n - 1, TS);
+            var verts = new Vector3[(TS + 1) * (TS + 1)];
+            for (int ti = tiMin; ti <= tiMax; ti++)
+                for (int tj = tjMin; tj <= tjMax; tj++)
+                {
+                    bool ok = true; int hash = 17;
+                    for (int a = 0; a <= TS && ok; a++)
+                        for (int b = 0; b <= TS; b++)
+                        {
+                            int i = ti * TS + a, j = tj * TS + b;
+                            float h = H(i, j);
+                            if (h < -1e8f) { ok = false; break; }
+                            // vertex at the sample centre: UE (X,Y) -> Unity (z,x)
+                            verts[a * (TS + 1) + b] = new Vector3((j + 0.5f) * cs, h, (i + 0.5f) * cs);
+                            hash = hash * 31 + (int)(h * 20f);
+                        }
+                    if (!ok) continue;
+                    var key = TKey(ti, tj);
+                    Tile t;
+                    if (tiles.TryGetValue(key, out t) && t.hash == hash) continue;
+                    if (t == null)
+                    {
+                        t = new Tile { ti = ti, tj = tj, mesh = new Mesh() };
+                        t.go = new GameObject($"BridgeTile_{ti}_{tj}");
+                        t.go.transform.SetParent(ground.transform.parent, false);
+                        var mc = t.go.AddComponent<MeshCollider>();
+                        var oc = t.go.AddComponent<DroneObjectCollider>(); oc.collisionMaterial = tileMat;
+                        if (tileMat && tileMat.physicsMaterial) mc.material = tileMat.physicsMaterial;
+                        tiles[key] = t;
+                    }
+                    var tris = new int[TS * TS * 6]; int k = 0;
+                    for (int a = 0; a < TS; a++)
+                        for (int b = 0; b < TS; b++)
+                        {
+                            int v00 = a * (TS + 1) + b, v10 = (a + 1) * (TS + 1) + b, v01 = a * (TS + 1) + b + 1, v11 = (a + 1) * (TS + 1) + b + 1;
+                            tris[k++] = v00; tris[k++] = v10; tris[k++] = v01;
+                            tris[k++] = v10; tris[k++] = v11; tris[k++] = v01;
+                        }
+                    t.mesh.Clear(); t.mesh.vertices = verts; t.mesh.triangles = tris;
+                    var col = t.go.GetComponent<MeshCollider>(); col.sharedMesh = null; col.sharedMesh = t.mesh;
+                    t.hash = hash; built++;
+                }
+            // drop tiles well outside the window
+            var drop = new List<long>();
+            foreach (var kv in tiles)
+                if (kv.Value.ti < tiMin - 1 || kv.Value.ti > tiMax + 1 || kv.Value.tj < tjMin - 1 || kv.Value.tj > tjMax + 1) drop.Add(kv.Key);
+            foreach (var k2 in drop) { UnityEngine.Object.Destroy(tiles[k2].go); UnityEngine.Object.Destroy(tiles[k2].mesh); tiles.Remove(k2); }
+            if (!floorLowered && tiles.Count >= 4)
+            {
+                floorLowered = true; ground.transform.position += Vector3.down * 300f;
+                Logger.LogInfo($"terrain tiles live ({tiles.Count}); safety floor lowered");
+            }
+            if (built > 0 && (tiles.Count < 6 || Time.frameCount % 10 == 0)) Logger.LogInfo($"terrain: built {built} tiles, {tiles.Count} live");
         }
 
         void ExitBlank()
         {
+            foreach (var t in tiles.Values) { if (t.go) UnityEngine.Object.Destroy(t.go); if (t.mesh) UnityEngine.Object.Destroy(t.mesh); }
+            tiles.Clear(); lastTerrSeq = 0; floorLowered = false;
             if (!blankDone && disabledColliders.Count == 0) return;
             int n = 0;
             foreach (var c in disabledColliders) if (c) { c.enabled = true; n++; }
@@ -162,6 +255,7 @@ namespace BridgeProbe
                 nextFlag = Time.unscaledTime + 0.25f;
                 try { UpdateActive(); } catch (Exception e) { Logger.LogError("active: " + e.Message); }
             }
+            if (BridgeOn) { try { TerrainUpdate(); } catch (Exception e) { Logger.LogError("terrain: " + e); } }
             if (Time.unscaledTime < nextTick) return;
             nextTick = Time.unscaledTime + (BridgeOn ? 2f : 10f);
             try { Tick(); } catch (Exception e) { Logger.LogError("tick: " + e.Message); }

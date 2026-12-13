@@ -274,3 +274,17 @@ Replaced with a sphere-overlap query (F7) and a 20x20 line-trace grid (F6, terra
 Plugin now also: BelowNormal process priority, 100 fps cap, vsync off while the bridge is on, and an experimental
 "blank world" (disables every non-drone collider, adds a 8 km ground box with dirt material at the takeoff height;
 all undone when the bridge stops). Untested.
+
+## Run 5 (2026-12-13): census results, F8 bug, terrain streaming v0
+- First F8 failed twice: my timing log used a nil `maxMs` on the first step (string.format error, step stopped itself). Fixed.
+- F6: 400 downward traces take 33 ms total (~0.08 ms each). Hits: landscape heightfield (`LandscapeHeightfieldCollisionComponent`,
+  Pawn=Block), `HISMActor_SM_Terrain_Structure_*` (Buildable, Block), foliage (grass: Pawn=Ignore; roots/dirt clump B: Block).
+- F7 (30 m radius): 1035 components, ~60 FoliageInstancedStaticMeshComponents; `InstancedFoliageActor` instances per component
+  are millions (counts are per whole actor, not near). Pawn-blocking foliage: SM_Dirt_Clump_B, SM_Root_Small_*, dead grass blades.
+  Grass blades and "FolliageWalkThrough" plants ignore the Pawn channel, so they can be left out entirely.
+- Run 5 flight: no buildings, Liftoff stutter much better; flat blank-world plane held the drone, but of course it clips through
+  hills and hits an invisible floor in tunnels.
+- Terrain streaming v0 (untested): BridgeMod traces a 48x48 grid (1.5 m cells, nearest first, 50 traces/step, retraces through
+  Pawn-ignoring hits) in Liftoff-axis coordinates and writes `terrain.bin` (header 'TRN1', seq, i0, j0, N, cell, N*N f32 heights,
+  seq). The plugin builds 8x8-cell MeshCollider tiles (shared edge vertices) with the dirt material; the flat plane drops 300 m once
+  4 tiles exist and stays as a safety floor.

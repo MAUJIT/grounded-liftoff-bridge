@@ -7,6 +7,7 @@
 local UEH = require("UEHelpers")
 
 local CFG = {
+    terrain       = true,
     world_scale   = 200 / 175,  -- s = capsule height (200 cm) / 175 cm; 1 Liftoff metre = 100*s cm
     start_forward = 150,        -- cm in front of the character where the ghost starts
     aspect        = 16 / 9,     -- display aspect, to turn Liftoff's vertical FOV into UE's horizontal FOV
@@ -59,7 +60,116 @@ local function touchFlag()
     if f then f:write(tostring(os.time())); f:close() end
 end
 
+local function num(v)
+    if type(v) == "number" then return v end
+    local ok, r = pcall(function() return v:get() end)
+    if ok and type(r) == "number" then return r end
+    return tonumber(tostring(v)) or 0
+end
 local function rad(d) return d * math.pi / 180 end
+
+
+-- ---------- terrain sampler: line-trace Grounded's ground around the drone, publish a height grid ----------
+-- Cells are on a Liftoff-axis grid (UE-ordered axes, metres). The plugin turns the grid into mesh colliders.
+local TERR = { enabled = true, N = 48, C = 1.5, per_step = 50, publish_every = 0.25, retrace = 3 }
+local TERR_PATH = (os.getenv("LOCALAPPDATA") or ".") .. "/grounded-liftoff-bridge/terrain.bin"
+local ksl_obj
+local function KSL()
+    if not (ksl_obj and ksl_obj:IsValid()) then ksl_obj = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary") end
+    return ksl_obj
+end
+local function unwrap(x)
+    local ok, r = pcall(function() return x:get() end)
+    if ok and r ~= nil then return r end
+    return x
+end
+local terrOffsets
+local function terrInit()
+    terrOffsets = {}
+    local h = math.floor(TERR.N / 2)
+    for di = -h, h - 1 do for dj = -h, h - 1 do terrOffsets[#terrOffsets + 1] = { di, dj, di * di + dj * dj } end end
+    table.sort(terrOffsets, function(a, b) return a[3] < b[3] end)
+end
+
+local function traceCell(X, Y, topZ, bottomZ, wc)
+    -- X,Y,topZ,bottomZ in UE cm; returns the first Pawn-blocking surface z (cm) or nil
+    local z0 = topZ
+    for _ = 1, TERR.retrace + 1 do
+        local hit = {}
+        local ok = KSL():LineTraceSingle(wc, { X = X, Y = Y, Z = z0 }, { X = X, Y = Y, Z = bottomZ }, 0, false, {}, 0, hit, true,
+            { R = 1, G = 0, B = 0, A = 1 }, { R = 0, G = 1, B = 0, A = 1 }, 0)
+        if not ok then return nil end
+        local z = num(hit.ImpactPoint.Z)
+        local comp = unwrap(hit.Component)
+        local blocks = true
+        if comp and comp:IsValid() then
+            local okr, resp = pcall(function() return comp:GetCollisionResponseToChannel(3) end)
+            blocks = not (okr and resp ~= 2)
+        end
+        if blocks then return z end
+        z0 = z - 2
+    end
+    return nil
+end
+
+local function terrainStep(st, k, ca, sa)
+    if not TERR.enabled then return end
+    if not terrOffsets then terrInit() end
+    local T = S.terr
+    if not T then T = { h = {}, seq = 0, lastPub = 0, ci = 0, cj = 0 }; S.terr = T end
+    local C, N = TERR.C, TERR.N
+    T.ci, T.cj = math.floor(st.cx / C), math.floor(st.cy / C)
+    local wc = UEH.GetWorldContextObject()
+    local done, tried = 0, 0
+    local range = math.floor(N / 2)
+    for _, o in ipairs(terrOffsets) do
+        local i, j = T.ci + o[1], T.cj + o[2]
+        local key = i * 100003 + j
+        if T.h[key] == nil then
+            local X, Y = (i + 0.5) * C, (j + 0.5) * C
+            local rx, ry = X - S.ref.x, Y - S.ref.y
+            local ux = S.base.x + (rx * ca - ry * sa) * k
+            local uy = S.base.y + (rx * sa + ry * ca) * k
+            local topZ = S.base.z + (st.cz - S.ref.z) * k + 1500
+            local z = traceCell(ux, uy, topZ, topZ - 6000, wc)
+            T.h[key] = z and (S.ref.z + (z - S.base.z) / k) or false
+            done = done + 1
+            if done >= TERR.per_step then break end
+        end
+    end
+    -- evict cells far outside the window
+    T.evict = (T.evict or 0) + 1
+    if T.evict % 40 == 0 then
+        for key in pairs(T.h) do
+            local i = math.floor((key + 50000) / 100003); local j = key - i * 100003
+            if math.abs(i - T.ci) > range + 4 or math.abs(j - T.cj) > range + 4 then T.h[key] = nil end
+        end
+    end
+    local now = os.clock()
+    if done > 0 and now - T.lastPub > TERR.publish_every then
+        T.lastPub = now
+        T.seq = T.seq + 2
+        local i0, j0 = T.ci - range, T.cj - range
+        local parts = { string.pack("<I4I4i4i4I4f", 0x314E5254, T.seq, i0, j0, N, C) }
+        for di = 0, N - 1 do
+            local row = {}
+            for dj = 0, N - 1 do
+                local v = T.h[(i0 + di) * 100003 + (j0 + dj)]
+                row[#row + 1] = string.pack("<f", v or -1e9)
+            end
+            parts[#parts + 1] = table.concat(row)
+        end
+        parts[#parts + 1] = string.pack("<I4", T.seq)
+        local data = table.concat(parts)
+        if not T.f then
+            T.f = io.open(TERR_PATH, "wb"); if T.f then T.f:close() end
+            T.f = io.open(TERR_PATH, "r+b")
+            if T.f then T.f:setvbuf("no") end
+        end
+        if T.f then T.f:seek("set", 0); T.f:write(data) end
+        if not T.logged then T.logged = true; log("terrain: publishing %dx%d grid, cell %.1f m, %d bytes", N, N, C, #data) end
+    end
+end
 
 -- ---------- per-frame update (game thread) ----------
 local function step()
@@ -83,6 +193,7 @@ local function step()
 
     if not S.ref or S.rezero then
         S.ref = { x = st.cx, y = st.cy, z = st.cz, yaw = st.yaw }
+        if S.terr then S.terr.h = {} end
         S.rezero = false
         local pawn = S.pc.Pawn
         local loc = pawn:K2_GetActorLocation()
@@ -113,16 +224,17 @@ local function step()
     local h = math.deg(2 * math.atan(math.tan(v / 2) * CFG.aspect))
     if h > CFG.max_hfov then h = CFG.max_hfov elseif h < 5 then h = 5 end
     S.cam.CameraComponent.FieldOfView = h
+    if CFG.terrain then local ok, e = pcall(terrainStep, st, k, ca, sa); if not ok and not S.terrErr then S.terrErr = true; log('terrain error: %s', tostring(e)) end end
 
     S.frames = (S.frames or 0) + 1
     local dt = (os.clock() - t0) * 1000
     S.sumMs = (S.sumMs or 0) + dt
-    if dt > (S.maxMs or 0) then S.maxMs = dt end
+    S.maxMs = math.max(S.maxMs or 0, dt)
     S.winN = (S.winN or 0) + 1
     S.winFrame0 = S.winFrame0 or st.frame
     if now - (S.lastLog or 0) > 5 then
         log("flying: cam=(%.0f,%.0f,%.0f) rot=(%.1f,%.1f,%.1f) hfov=%.0f frames=%d | step avg %.2f ms max %.2f ms, %.0f steps/s, liftoff %.0f fps",
-            px, py, pz, st.pitch, st.yaw + S.yawOff, st.roll, h, S.frames, S.sumMs / S.winN, S.maxMs, S.winN / math.max(now - (S.lastLog or now - 5), 0.1),
+            px, py, pz, st.pitch, st.yaw + S.yawOff, st.roll, h, S.frames, S.sumMs / S.winN, S.maxMs or 0, S.winN / math.max(now - (S.lastLog or now - 5), 0.1),
             (st.frame - S.winFrame0) / math.max(now - (S.lastLog or now - 5), 0.1))
         S.lastLog, S.sumMs, S.maxMs, S.winN, S.winFrame0 = now, 0, 0, 0, st.frame
         if CFG.hide_hud and S.hud and S.hud:IsValid() and S.hud:GetVisibility() ~= 1 then S.hud:SetVisibility(1) end
@@ -154,6 +266,8 @@ local function stop(reason)
     log("stopping (%s)", reason or "user")
     try("restore", restore)
     if rf then rf:close(); rf = nil end
+    if S.terr and S.terr.f then S.terr.f:close() end
+    os.remove(TERR_PATH)
     S.cam, S.ref, S.base, S.hud, S.slm = nil, nil, nil, nil, nil
     S.lockedInput, S.pausedSave, S.damagePrev, S.hudPrev = nil, nil, nil, nil
     log("stopped; view, input, HUD, autosave and damage flag restored")
