@@ -32,9 +32,9 @@ namespace BridgeProbe
             Logger.LogInfo("runInBackground set true (memory only)");
             harmony = new Harmony("local.bridge.probe");
             if (PatchFocus) { try { PatchFocusChecks(); } catch (Exception e) { Logger.LogError("focus patch: " + e); } }
-            SceneManager.sceneLoaded += (s, m) => Logger.LogInfo($"sceneLoaded {s.name} mode={m}");
+            SceneManager.sceneLoaded += (s, m) => { Logger.LogInfo($"sceneLoaded {s.name} mode={m}"); EnsureTicker(); };
             SceneManager.sceneUnloaded += s => Logger.LogInfo($"sceneUnloaded {s.name}");
-            Logger.LogInfo($"fixedDeltaTime={Time.fixedDeltaTime} gravity={Physics.gravity} solverIter={Physics.defaultSolverIterations}");
+            EnsureTicker(); Logger.LogInfo($"fixedDeltaTime={Time.fixedDeltaTime} gravity={Physics.gravity} solverIter={Physics.defaultSolverIterations}");
         }
 
         // ---- focus patch: replace every call to Application.get_isFocused in Assembly-CSharp with true ----
@@ -80,7 +80,28 @@ namespace BridgeProbe
             }
         }
 
-        void Update()
+        void OnDestroy() { Logger.LogWarning("plugin object destroyed"); }
+        void OnDisable() { Logger.LogWarning("plugin object disabled"); }
+
+        GameObject tickerGo;
+        void EnsureTicker()
+        {
+            if (tickerGo) return;
+            tickerGo = new GameObject("BridgeProbeTicker");
+            tickerGo.hideFlags = HideFlags.HideAndDontSave;
+            UnityEngine.Object.DontDestroyOnLoad(tickerGo);
+            tickerGo.AddComponent<Ticker>().owner = this;
+            Logger.LogInfo("ticker created");
+        }
+
+        class Ticker : MonoBehaviour
+        {
+            public Probe owner;
+            void Update() { owner.Update(); }
+            void OnDestroy() { owner.Logger.LogWarning("ticker destroyed"); }
+        }
+
+        internal void Update()
         {
             if (Time.unscaledTime < nextTick) return;
             nextTick = Time.unscaledTime + 1f;
