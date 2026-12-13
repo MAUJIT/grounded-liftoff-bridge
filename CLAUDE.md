@@ -25,6 +25,6 @@ Rules:
 - Keep for yourself: architecture, deciding which hook is right, crash debugging, final code, anything touching Mason's files.
 - Treat local answers as leads: verify every identifier with grep before you build on it. Answers of `NOT FOUND` can be false negatives; narrow with `--grep` and retry.
 - `--think` lets the model reason first. Slower; use only for a hard question over small input.
-- Models: `qwen/qwen3.6-35b-a3b` (workhorse, MoE experts in system RAM) or `qwen/qwen3.5-9b` (fast, fully on GPU). Check what's loaded with `lms ps`.
+- Models: **`qwen/qwen3.5-9b` for bulk scans** (fully on GPU; a 6,000-line dump in ~25 s). **`qwen/qwen3.6-35b-a3b` for small, harder jobs**: code drafts, reasoning over a few hundred lines (~13 tok/s output; its experts run on the CPU, so reading long input is very slow: a 6,000-line dump did not finish in 25 minutes. Never use it for bulk scans). Load the 35B with `lms load qwen/qwen3.6-35b-a3b -c 32768 --parallel 1` (parallel >1 splits the context). Check what's loaded with `lms ps`; set `LOCAL_LLM_MODEL` to pick one when both are loaded.
 - **Before any test flight**, free the GPU: `lms unload --all`. The games need the 12 GB of VRAM.
 - Write findings to `docs/re-notes.md` as you go, so a new session starts from notes instead of re-reading dumps.

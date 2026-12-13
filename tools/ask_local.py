@@ -116,8 +116,8 @@ def main():
     ap.add_argument("files", nargs="*", help="files or globs; '-' for stdin; none = question only")
     ap.add_argument("--grep", help="regex: keep only matching lines (+context) before sending")
     ap.add_argument("--context", type=int, default=3, help="lines of context around --grep hits")
-    ap.add_argument("--chunk-chars", type=int, default=60000,
-                    help="chars per chunk (~3 chars/token; keep under the loaded context length)")
+    ap.add_argument("--chunk-chars", type=int, default=40000,
+                    help="chars per chunk (dumps run ~2 chars/token; keep under the loaded context length)")
     ap.add_argument("--max-tokens", type=int, default=1500)
     ap.add_argument("--think", action="store_true", help="let the model reason first (slower, for hard questions)")
     ap.add_argument("--max-chunks", type=int, default=40, help="safety cap on chunks")
@@ -148,6 +148,9 @@ def main():
             merged = "\n\n---\n\n".join(answers)
             print(chat(model, f"Merge these partial answers to '{a.question}' into one deduplicated answer. "
                               f"Keep every exact identifier.\n\n{merged}", a.max_tokens))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")[:500]
+        sys.exit(f"ask_local: server error {e.code}: {body} (If it mentions context length, lower --chunk-chars or narrow with --grep.)")
     except urllib.error.URLError as e:
         sys.exit(f"ask_local: cannot reach {BASE_URL} ({e}). Start it with: lms server start")
 
