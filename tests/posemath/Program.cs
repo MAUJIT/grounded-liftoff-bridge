@@ -42,7 +42,7 @@ static class T
             Near("shm magic", BitConverter.ToUInt32(buf, 0) == Shm.Magic ? 1 : 0, 1);
             Near("shm seq even", BitConverter.ToUInt32(buf, 8) % 2, 0);
             Near("shm seq==seq_end", BitConverter.ToUInt32(buf, 8) == BitConverter.ToUInt32(buf, 252) ? 1 : 0, 1);
-            Near("shm seq value", BitConverter.ToUInt32(buf, 8), 4);
+            Near("shm seq value", BitConverter.ToUInt32(buf, 8), 6);
             Near("shm time", (float)BitConverter.ToDouble(buf, 16), 12.5f);
             Near("shm camY", BitConverter.ToSingle(buf, 36), -2f);
             Near("shm fov", BitConverter.ToSingle(buf, 56), 117f);

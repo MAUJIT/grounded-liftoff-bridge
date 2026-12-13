@@ -1,7 +1,7 @@
 # Shared-memory protocol (v1, ghost flight)
 
 One writer (the Liftoff BepInEx plugin), one reader (the Grounded UE4SS mod). The state lives in a
-fixed 256-byte, file-backed memory map so that both a C# reader and a plain Lua `io.open` reader can use it.
+fixed 256-byte shared-access file (Mono rejected a memory-mapped file in Liftoff) that the plugin rewrites in one write per frame, readable with plain Lua `io.open`.
 
 - File: `%LOCALAPPDATA%\grounded-liftoff-bridge\state.bin` (created by the plugin; 256 bytes).
 - Activation flag: `%LOCALAPPDATA%\grounded-liftoff-bridge\active.flag`, rewritten about once a second by the
@@ -40,7 +40,7 @@ or dead).
 
 ## Writing
 
-`seq += 1` (odd), memory barrier, write payload, memory barrier, `seq += 1` (even) and `seq_end = seq`.
+Build the whole 256-byte block with `seq` (even, increasing by 2) at offset 8 and again at 252, and write it with one `write` call; readers reject any block whose two copies differ.
 The plugin writes once per rendered frame (`LateUpdate`) so the camera pose matches what Liftoff draws.
 
 ## Rotation convention
