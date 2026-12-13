@@ -252,3 +252,17 @@ via `LoopAsync` + `ExecuteInGameThread` (one-frame lag expected). Restores view 
 the property is set directly). Lua syntax was checked with MoonSharp; behaviour inside UE4SS is not yet seen.
 Open questions this test answers: does the `LoopAsync` camera update feel smooth, does the HUD root hide cleanly,
 does `PauseSave` run, does `bCanBeDamaged=false` stick, is the roll sign right.
+
+## Phase 2 result (2026-12-13): ghost flight works
+
+Tested live by Mason: both games open, F8 start, flew with the Pocket while Grounded had focus, F9 re-zero, F10 restore.
+Axes and feel correct (roll sign `+1` and world scale 200/175 kept; tuning later). The bridge activated the focus
+override and Rewired flag and restored them on stop. Restore of view/input/HUD/autosave/damage flag confirmed in the log.
+Issues: Grounded stuttered (Liftoff was rendering its whole map in the background; fix queued: plugin disables all
+Liftoff cameras while the bridge is active, re-enables on stop; **untested**), and flying out of the Liftoff map
+killed the drone (the map has 138 `DroneKillCollider`s), so the final scene needs its own boundary.
+Mono fact: `MemoryMappedFile.CreateFromFile(FileStream, ...)` throws `ArgumentException: capacity` under Liftoff's
+Mono; the plugin writes a plain shared-access file instead.
+Mod step rate in Grounded was about 80 Hz (`LoopAsync` 8 ms + `ExecuteInGameThread`), fine for now.
+Next: `CollisionProbe` (F7) to learn how foliage/static collision looks near the player; then the blank Liftoff scene,
+boundary, and static collision streaming.

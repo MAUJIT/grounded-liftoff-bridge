@@ -126,10 +126,26 @@ namespace BridgeProbe
             try { Tick(); } catch (Exception e) { Logger.LogError("tick: " + e.Message); }
         }
 
+        readonly List<Camera> muted = new List<Camera>();
+        void MuteCameras(bool on)
+        {
+            if (on)
+            {
+                foreach (var c in Camera.allCameras)   // only enabled cameras: Liftoff keeps simulating, nothing is drawn
+                    if (c && c.enabled) { c.enabled = false; muted.Add(c); }
+            }
+            else
+            {
+                foreach (var c in muted) if (c) c.enabled = true;
+                muted.Clear();
+            }
+        }
+
         void UpdateActive()
         {
             bool on = Shm.BridgeActive();
-            if (on != BridgeOn) { BridgeOn = on; Logger.LogInfo("bridge active=" + on); }
+            if (on != BridgeOn) { BridgeOn = on; Logger.LogInfo("bridge active=" + on); if (!on) MuteCameras(false); }
+            if (on) MuteCameras(true);
             if (!Rewired.ReInput.isReady) return;
             var cfg = Rewired.ReInput.configuration;
             if (on && !rewiredChanged)
@@ -150,7 +166,7 @@ namespace BridgeProbe
             nextFm = Time.unscaledTime + 0.5f;
             fmCached = UnityEngine.Object.FindObjectOfType<FlightManager>();
             if (!flightCam)
-                foreach (var c in Camera.allCameras) if (c.name == "FlightCamera") { flightCam = c; break; }
+                foreach (var c in Resources.FindObjectsOfTypeAll<Camera>()) if (c.name == "FlightCamera" && c.gameObject.scene.IsValid()) { flightCam = c; break; }
             if (fmCached != null && !subscribed)
             {
                 subscribed = true;
