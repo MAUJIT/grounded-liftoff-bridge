@@ -302,3 +302,13 @@ all undone when the bridge stops). Untested.
   collider, skip changes under 8 cm, and tolerate holes (>=45 of 81 vertices valid, rest = mean).
 - Reset fade: plugin flag bit3 (`resetting`, set on `onDroneResetStart`, cleared on `onDroneResetDone`); Lua runs
   `PlayerCameraManager:StartCameraFade` to black (0.25 s, held) and back (0.5 s). Untested.
+
+## Run 7 build list (2026-12-13, untested, built while Mason was away)
+Plugin/Lua toggles to disable a feature if it misbehaves: `CFG.terrain`, `BUGS.enabled`, `BAR.enabled` (Lua); blank world is automatic
+while the bridge is on.
+- Barrier: Lua posts + plugin ring wall radius 60 m (Liftoff metres) around the start, ceiling 130 m.
+- Bugs: `bugs.bin` 'BUG1' (seq, count, 32-byte records: addr u64, x,y,z (UE-axis Liftoff m), radius, halfHeight, pad; seq).
+- Launcher interface: Lua polls `command.txt`; writes `status.txt` (running/world/faded/time).
+- Launcher: `launcher/`, `dotnet build -c Release` -> `work/launcher-build/GroundedLiftoffLauncher.exe`.
+- Auto Free Flight in Liftoff: not done. Level data comes from `FreeFlightDummyLevelProvider` + `PopupQuickSinglePlayerPlaySetup`
+  (obfuscated, session data classes `FreeFlightSessionData`); needs a dedicated research pass.

@@ -27,7 +27,7 @@ Earlier notes:
   of `LoopAsync`, pin Liftoff to fewer CPU cores or lower its priority, cap its frame rate, check VRAM pressure.
 - Done when: Grounded holds 60+ fps with the bridge on (Mason's judgement plus the logged numbers).
 
-## Step 2: Blank world in Liftoff
+## Step 2: Blank world in Liftoff (done in memory; Free Flight still started by hand)
 
 Replace Liftoff's map with a minimal scene so only Grounded's geometry exists.
 - Find the smallest free-flight environment, or load one and strip it (renderers, colliders, kill volumes,
@@ -39,7 +39,14 @@ Replace Liftoff's map with a minimal scene so only Grounded's geometry exists.
 - Done when: after starting Free Flight (or the plugin's own load), the drone sits in an empty void, flies, resets
   and cannot be killed by anything but Grounded's shapes.
 
-## Step 3: Dedicated launcher (new)
+## Step 3: Dedicated launcher (first version built, untested)
+
+`launcher/` (WinForms, .NET Framework 4.7.2, builds to `work/launcher-build/GroundedLiftoffLauncher.exe`). Does: Steam launch of Liftoff,
+wait for the plugin heartbeat and a flying drone, Steam launch of Grounded, wait for a loaded world, send `start`; Stop button restores
+Grounded and closes Liftoff; settings in `%APPDATA%`; build-id check. **Not yet:** auto-entering Free Flight in Liftoff (menu code is
+obfuscated popups, needs a research pass), auto-loading a Grounded save, window/priority setup beyond what the plugin already does.
+The Lua mod now polls `command.txt` (start/stop/rezero) and writes `status.txt` for it.
+
 
 A small Windows app (.NET, one window plus tray icon) so a test or a flight session is one click.
 - **Settings it stores** (in `%APPDATA%`, never in either game's files): Grounded save to load, Liftoff drone
@@ -62,7 +69,7 @@ A small Windows app (.NET, one window plus tray icon) so a test or a flight sess
   loading.
 - Done when: one click leads from desktop to flying in Grounded with nothing else touched.
 
-## Step 4: Static collision streaming (terrain done and working; foliage/objects partly)
+## Step 4: Static collision streaming (terrain working; overhangs/foliage detail still open)
 
 - Grounded side: find every shape the player collides with near the drone. `CollisionProbe` (F7) learns what is
   there (static meshes, instanced foliage, landscape, body-setup shapes, collision responses vs. the Pawn channel).
@@ -74,7 +81,11 @@ A small Windows app (.NET, one window plus tray icon) so a test or a flight sess
   is needed.
 - Done when: the drone can land on a leaf, clip a blade of grass and crash into a rock, with frame rate holding.
 
-## Step 5: Visible barrier and yard edge
+## Step 5: Visible barrier and yard edge (v0 built, untested)
+
+Built: 48 tall posts in Grounded at 60 Liftoff-metres around the start (engine cylinder mesh, default material) and a matching
+invisible ring wall plus ceiling in Liftoff. Toggle: `BAR.enabled` in `BridgeMod/main.lua`. Radius lives in two places (`BAR.radius_m`, `BuildWall(.., 60f ..)`).
+
 
 - Physical boundary in Liftoff (step 2 plus the yard's real extents) and a matching visible one in Grounded: a
   translucent wall or ring near the edge so you see where the drone will stop or lose signal.
@@ -110,7 +121,11 @@ making a new UI. Same capture/overlay problem as the OSD above: render Liftoff's
 texture and composite it over Grounded (overlay window from the launcher is the likely first version).
 Include the camera-mounted parts (prop edges/frame in view) by rendering Liftoff's FPV camera layers that carry them.
 
-## Step 8: Moving bugs
+## Step 8: Moving bugs (v0 built, untested)
+
+Lua publishes up to 24 `SurvivalCreature` capsules within 60 m 10x a second (`bugs.bin`); the plugin keeps matching kinematic
+capsule colliders. Toggle: `BUGS.enabled`. Far creatures (LOD proxy actors) are not covered.
+
 
 - Send nearby creatures as capsules/spheres with a transform each tick; kinematic bodies in Liftoff.
 - Open question: Grounded keeps far creatures as proxy LOD actors; read positions from the proxy or convert near the
