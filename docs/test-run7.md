@@ -8,3 +8,5 @@ Order: launch Liftoff (offline) -> Free Flight, launch Grounded, load a save, F8
 5. Bugs: fly into an ant/aphid. Drone should bounce off. (Check `bugs: N creatures known` in UE4SS.log.)
 6. Launcher: close both games, run `work\launcher-build\GroundedLiftoffLauncher.exe`, press Launch session, follow the status line.
 Report anything odd, plus both logs are copied by the next session from UE4SS.log and BepInEx LogOutput.log.
+7. OSD overlay (launcher only, Grounded windowed or borderless): Liftoff's HUD (sticks, battery, etc.) should appear over Grounded. Upside down -> tell me.
+   Plugin log shows `osd capture started`; `osd.bin` appears in %LOCALAPPDATA%\grounded-liftoff-bridge.

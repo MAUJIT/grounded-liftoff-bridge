@@ -133,6 +133,8 @@ namespace BridgeLauncher
         readonly TextBox saveBox = new TextBox { Width = 330 };
         readonly TextBox droneBox = new TextBox { Width = 330 };
         readonly CheckBox closeLiftoff = new CheckBox { Text = "Close Liftoff on stop", AutoSize = true };
+        readonly CheckBox osdBox = new CheckBox { Text = "Show Liftoff OSD over Grounded (windowed/borderless only)", AutoSize = true, Checked = true };
+        OsdOverlay overlay;
         readonly CheckBox closeGrounded = new CheckBox { Text = "Close Grounded on stop", AutoSize = true };
         CancellationTokenSource cts;
 
@@ -144,7 +146,7 @@ namespace BridgeLauncher
             row("Steam library (steamapps)", steamApps);
             row("Grounded save (planned)", saveBox);
             row("Liftoff drone (planned)", droneBox);
-            row("", closeLiftoff); row("", closeGrounded);
+            row("", osdBox); row("", closeLiftoff); row("", closeGrounded);
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 44, Padding = new Padding(8, 4, 0, 0) };
             buttons.Controls.AddRange(new Control[] { go, stop, rezero, logs });
             Controls.Add(log); Controls.Add(buttons); Controls.Add(panel); Controls.Add(status);
@@ -187,6 +189,8 @@ namespace BridgeLauncher
             alive = Bridge.PluginState(out inFlight);
             bool gs = Bridge.GroundedStatus(out bool running, out bool world);
             stop.Enabled = running; rezero.Enabled = running;
+            if (running && osdBox.Checked && overlay == null) { overlay = new OsdOverlay(); Log("OSD overlay on"); }
+            if ((!running || !osdBox.Checked) && overlay != null) { overlay.Close(); overlay.Dispose(); overlay = null; }
             if (cts == null) status.Text = running ? "Flying" : (alive ? "Liftoff plugin connected" + (inFlight ? " (in flight)" : "") : "Idle");
         }
 

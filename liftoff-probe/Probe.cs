@@ -230,6 +230,51 @@ namespace BridgeProbe
         void ClearBugs() { foreach (var b in bugs.Values) if (b) UnityEngine.Object.Destroy(b.gameObject); bugs.Clear(); lastBugSeq = 0; }
 
 
+
+        // ---- OSD capture: Liftoff's HUD camera renders into a transparent texture, written to osd.bin for the launcher's overlay ----
+        const int OsdW = 960, OsdH = 540;
+        static readonly string OsdPath = System.IO.Path.Combine(Shm.Dir, "osd.bin");
+        Camera osdCam; RenderTexture osdRt, osdPrevRt; CameraClearFlags osdClear; Color osdBg; int osdMask;
+        System.IO.FileStream osdFs; uint osdSeq; float nextOsd; bool osdBusy;
+        void OsdStart(Camera c)
+        {
+            if (osdCam == c) return;
+            OsdStop();
+            osdCam = c; osdPrevRt = c.targetTexture; osdClear = c.clearFlags; osdBg = c.backgroundColor;
+            osdRt = new RenderTexture(OsdW, OsdH, 16, RenderTextureFormat.ARGB32) { name = "BridgeOsd" };
+            c.targetTexture = osdRt; c.clearFlags = CameraClearFlags.SolidColor; c.backgroundColor = new Color(0, 0, 0, 0);
+            c.enabled = true;
+            try { osdFs = new System.IO.FileStream(OsdPath, System.IO.FileMode.Create, System.IO.FileAccess.ReadWrite, System.IO.FileShare.ReadWrite); } catch (Exception e) { Logger.LogWarning("osd file: " + e.Message); }
+            Logger.LogInfo("osd capture started on '" + c.name + "'");
+        }
+        void OsdStop()
+        {
+            if (osdCam) { osdCam.targetTexture = osdPrevRt; osdCam.clearFlags = osdClear; osdCam.backgroundColor = osdBg; }
+            if (osdRt) { osdRt.Release(); UnityEngine.Object.Destroy(osdRt); }
+            osdCam = null; osdRt = null;
+            if (osdFs != null) { osdFs.Dispose(); osdFs = null; try { System.IO.File.Delete(OsdPath); } catch { } }
+        }
+        void OsdUpdate()
+        {
+            if (!osdCam || !osdRt || osdFs == null || osdBusy || Time.unscaledTime < nextOsd) return;
+            nextOsd = Time.unscaledTime + 0.05f; osdBusy = true;
+            UnityEngine.Rendering.AsyncGPUReadback.Request(osdRt, 0, TextureFormat.BGRA32, req =>
+            {
+                osdBusy = false;
+                if (req.hasError || osdFs == null) return;
+                try
+                {
+                    var data = req.GetData<byte>().ToArray();
+                    osdSeq += 2;
+                    var head = new byte[16];
+                    BitConverter.GetBytes(0x3144534Fu).CopyTo(head, 0); BitConverter.GetBytes(osdSeq).CopyTo(head, 4);
+                    BitConverter.GetBytes(OsdW).CopyTo(head, 8); BitConverter.GetBytes(OsdH).CopyTo(head, 12);
+                    osdFs.Position = 0; osdFs.Write(head, 0, 16); osdFs.Write(data, 0, data.Length); osdFs.Write(BitConverter.GetBytes(osdSeq), 0, 4); osdFs.Flush();
+                }
+                catch (Exception e) { Logger.LogWarning("osd write: " + e.Message); }
+            });
+        }
+
         GameObject wall;
         // Invisible boundary: a ring of boxes (radius must match BAR.radius_m in the Lua mod) plus a ceiling. Replaces the
         // map's kill volumes, which are disabled with all other colliders.
@@ -361,6 +406,7 @@ namespace BridgeProbe
                 try { UpdateActive(); } catch (Exception e) { Logger.LogError("active: " + e.Message); }
             }
             if (BridgeOn && tiles.Count > 0 && Time.unscaledTime < guardUntil) { try { GuardLift(); } catch (Exception e) { Logger.LogError("guard: " + e.Message); } }
+            if (BridgeOn) { try { OsdUpdate(); } catch (Exception e) { Logger.LogError("osd: " + e.Message); } }
             if (BridgeOn && ground) { try { BugsUpdate(); } catch (Exception e) { Logger.LogError("bugs: " + e.Message); } }
             if (BridgeOn) { try { TerrainUpdate(); } catch (Exception e) { Logger.LogError("terrain: " + e); } }
             if (Time.unscaledTime < nextTick) return;
@@ -375,11 +421,15 @@ namespace BridgeProbe
             {
                 int n0 = muted.Count;
                 foreach (var c in Camera.allCameras)   // only enabled cameras: Liftoff keeps simulating, nothing is drawn
+                {
+                    if (c && c.name == "UIOverlayCamera") { OsdStart(c); continue; }
                     if (c && c.enabled) { c.enabled = false; muted.Add(c); }
+                }
                 if (muted.Count != n0) Logger.LogInfo($"muted {muted.Count - n0} cameras (total {muted.Count})");
             }
             else
             {
+                OsdStop();
                 foreach (var c in muted) if (c) c.enabled = true;
                 muted.Clear();
             }

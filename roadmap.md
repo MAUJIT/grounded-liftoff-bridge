@@ -113,7 +113,12 @@ invisible ring wall plus ceiling in Liftoff. Toggle: `BAR.enabled` in `BridgeMod
 When the reset button is pressed, Grounded's screen fades to black like Liftoff's own reset, then fades back in when the
 new drone exists (plugin flag bit3 -> `StartCameraFade`).
 
-## Step 7b: Liftoff's own UI (mirrored, not rebuilt)
+## Step 7b: Liftoff's own UI (mirrored, not rebuilt) (OSD v0 built, untested)
+
+Built: the plugin points Liftoff's `UIOverlayCamera` (the HUD canvas camera) at a transparent 960x540 texture, reads it back ~20x/s
+into `osd.bin`, and the launcher draws it in a click-through topmost window over Grounded (needs windowed/borderless Grounded; flip flag
+`OsdOverlay.FlipVertical` if upside down). Not covered: prop edges / camera-mounted 3D parts (they are part of the FlightCamera view).
+
 
 Everything Liftoff draws for the pilot should appear in Grounded as-is: stick overlay, prop edges in the frame,
 crosshair, artificial horizon/leveling, OSD (battery, timer, speed, altitude). Mirror Liftoff's canvas rather than
