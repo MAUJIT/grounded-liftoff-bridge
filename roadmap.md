@@ -14,7 +14,11 @@ Known issues carried forward: Grounded stutters while the bridge runs (cause unk
 out of Liftoff's map kills the drone; Liftoff's own map and buildings collide with the drone; starting both games by hand
 is slow.
 
-## Step 1: Find and fix the stutter (in progress)
+## Step 1: Find and fix the stutter (mostly done)
+
+Status 2026-12-13: Liftoff cameras muted, priority lowered, fps capped: stutter much better. Terrain tracing
+cost ~35 ms per Lua step (camera at 22 Hz), now time-budgeted to 3 ms per step; verify frame rate returns to ~80 Hz.
+Earlier notes:
 
 - Instrumentation is in: per-step cost and step rate in the Grounded mod, Liftoff fps and physics rate in the plugin.
 - Changes already made, untested: Liftoff cameras are disabled while the bridge is active; the Lua reader keeps the
@@ -58,7 +62,7 @@ A small Windows app (.NET, one window plus tray icon) so a test or a flight sess
   loading.
 - Done when: one click leads from desktop to flying in Grounded with nothing else touched.
 
-## Step 4: Static collision streaming
+## Step 4: Static collision streaming (terrain done and working; foliage/objects partly)
 
 - Grounded side: find every shape the player collides with near the drone. `CollisionProbe` (F7) learns what is
   there (static meshes, instanced foliage, landscape, body-setup shapes, collision responses vs. the Pawn channel).
@@ -92,6 +96,14 @@ A small Windows app (.NET, one window plus tray icon) so a test or a flight sess
 - Lens: wide-angle barrel distortion and Liftoff's FOV, matched by eye. Needs a post-process material (C++ mod or an
   asset route); research first.
 - Optional analog look (noise, chroma bleed, row glitches), off by default.
+
+## Step 7b: Liftoff's own UI (mirrored, not rebuilt)
+
+Everything Liftoff draws for the pilot should appear in Grounded as-is: stick overlay, prop edges in the frame,
+crosshair, artificial horizon/leveling, OSD (battery, timer, speed, altitude). Mirror Liftoff's canvas rather than
+making a new UI. Same capture/overlay problem as the OSD above: render Liftoff's OSD camera to a transparent
+texture and composite it over Grounded (overlay window from the launcher is the likely first version).
+Include the camera-mounted parts (prop edges/frame in view) by rendering Liftoff's FPV camera layers that carry them.
 
 ## Step 8: Moving bugs
 

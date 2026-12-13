@@ -71,7 +71,7 @@ local function rad(d) return d * math.pi / 180 end
 
 -- ---------- terrain sampler: line-trace Grounded's ground around the drone, publish a height grid ----------
 -- Cells are on a Liftoff-axis grid (UE-ordered axes, metres). The plugin turns the grid into mesh colliders.
-local TERR = { enabled = true, N = 48, C = 1.5, per_step = 50, publish_every = 0.25, retrace = 3 }
+local TERR = { enabled = true, N = 48, C = 1.5, per_step = 40, budget_ms = 3, publish_every = 0.25, retrace = 3 }
 local TERR_PATH = (os.getenv("LOCALAPPDATA") or ".") .. "/grounded-liftoff-bridge/terrain.bin"
 local ksl_obj
 local function KSL()
@@ -134,7 +134,7 @@ local function terrainStep(st, k, ca, sa)
             local z = traceCell(ux, uy, topZ, topZ - 6000, wc)
             T.h[key] = z and (S.ref.z + (z - S.base.z) / k) or false
             done = done + 1
-            if done >= TERR.per_step then break end
+            if done >= TERR.per_step or (os.clock() - S.t0) * 1000 > TERR.budget_ms then break end
         end
     end
     -- evict cells far outside the window
@@ -175,6 +175,7 @@ end
 local function step()
     if not S.running then return end
     local t0 = os.clock()
+    S.t0 = t0
     local st, why = readState()
     local now = os.clock()
     if not st then
