@@ -66,6 +66,24 @@ namespace BridgeProbe
         class Tile { public GameObject go; public Mesh mesh; public int hash; public int ti, tj; }
         readonly Dictionary<long, Tile> tiles = new Dictionary<long, Tile>();
         DroneCollisionMaterial tileMat; bool floorLowered; float floorY; uint lastTerrSeq; float nextTerr;
+        bool spawnFixed;
+        // The flat Liftoff spawn height can sit inside Grounded's real ground. Once tiles exist, lift the drone onto the
+        // surface under it (only while it is still at rest), then drop the safety floor.
+        void FixSpawn()
+        {
+            var origin = rb.position + Vector3.up * 30f;
+            RaycastHit[] hits = Physics.RaycastAll(origin, Vector3.down, 80f, ~0, QueryTriggerInteraction.Ignore);
+            float best = float.NegativeInfinity;
+            foreach (var h in hits) if (h.collider && h.collider.name.StartsWith("BridgeTile")) best = Math.Max(best, h.point.y);
+            if (float.IsNegativeInfinity(best)) return;   // tile under the drone not live yet, try again
+            if (rb.velocity.magnitude < 1f && best > rb.position.y - 0.12f)
+            {
+                var p = rb.position; p.y = best + 0.12f;
+                rb.position = p; rb.transform.position = p; rb.velocity = Vector3.zero; rb.angularVelocity = Vector3.zero;
+                Logger.LogInfo($"spawn lifted onto terrain: ground y={best:F2}");
+            }
+            spawnFixed = true;
+        }
         static long TKey(int ti, int tj) => ((long)ti << 32) ^ (uint)tj;
         static int FloorDiv(int a, int b) => (int)Math.Floor((double)a / b);
 
@@ -73,6 +91,7 @@ namespace BridgeProbe
         {
             if (Time.unscaledTime < nextTerr || !ground) return;
             nextTerr = Time.unscaledTime + 0.2f;
+            if (!spawnFixed && tiles.Count >= 4 && rb) FixSpawn();
             byte[] d;
             try
             {
@@ -142,7 +161,7 @@ namespace BridgeProbe
             foreach (var kv in tiles)
                 if (kv.Value.ti < tiMin - 1 || kv.Value.ti > tiMax + 1 || kv.Value.tj < tjMin - 1 || kv.Value.tj > tjMax + 1) drop.Add(kv.Key);
             foreach (var k2 in drop) { UnityEngine.Object.Destroy(tiles[k2].go); UnityEngine.Object.Destroy(tiles[k2].mesh); tiles.Remove(k2); }
-            if (!floorLowered && tiles.Count >= 4)
+            if (!floorLowered && spawnFixed)
             {
                 floorLowered = true; ground.transform.position += Vector3.down * 300f;
                 Logger.LogInfo($"terrain tiles live ({tiles.Count}); safety floor lowered");
@@ -153,7 +172,7 @@ namespace BridgeProbe
         void ExitBlank()
         {
             foreach (var t in tiles.Values) { if (t.go) UnityEngine.Object.Destroy(t.go); if (t.mesh) UnityEngine.Object.Destroy(t.mesh); }
-            tiles.Clear(); lastTerrSeq = 0; floorLowered = false;
+            tiles.Clear(); lastTerrSeq = 0; floorLowered = false; spawnFixed = false;
             if (!blankDone && disabledColliders.Count == 0) return;
             int n = 0;
             foreach (var c in disabledColliders) if (c) { c.enabled = true; n++; }
