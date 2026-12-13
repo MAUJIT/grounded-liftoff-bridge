@@ -12,8 +12,8 @@ seen running.
 |---|---|
 | Liftoff static analysis | Done (below) |
 | Liftoff runtime checks (unfocused input, telemetry) | Not run; need BepInEx / a test flight, which need Mason's OK |
-| Grounded UE4SS | Not installed (needs Mason's OK). Candidate build identified |
-| Grounded dumps and hook points | Blocked on the UE4SS install |
+| Grounded UE4SS | Installed (Nexus mod 198), works on the tested save |
+| Grounded dumps and hook points | Done: in-world dumps plus a live probe (below) |
 
 Game versions seen: Grounded Steam build `18247588` (app 962130); Liftoff is Mono (no
 `GameAssembly.dll`), so BepInEx 5 applies.
@@ -150,19 +150,48 @@ Liftoff's settings/telemetry folder is `Application.persistentDataPath` =
 
 ## Grounded (UE 4.27)
 
-### UE4SS build [lead, from web search; not installed]
+### UE4SS install [confirmed]
 
-- Nexus Grounded mod **198** ("Grounded-specific UE4SS", based on UE4SS v3.0.1) already
-  bundles the loading-screen/black-screen workaround; mod **178** is the standalone workaround
-  (reloads the save if it fails to load; tested single player only). Settings changes in 198:
-  `UE4SS-settings.ini`/`Mods.txt` (console enabler removed, keybinds 0). Another page warns v3.0.1
-  may crash and that newer experimental builds work but black-screen. Log:
-  `Maine\Binaries\Win64\UE4SS.log`.
-- Installed game build id: `18247588`. Not yet checked against mod 198's tested version.
-- Nothing installed. **Waiting for Mason's go-ahead** (CLAUDE.md rule).
+- Package: Nexus Grounded mod 198 (UE4SS v3.0.1 base, Grounded settings, `LoadingBugWorkaroundMod`
+  bundled). Files in `Maine\Binaries\Win64\`: `dwmapi.dll` (proxy loader) and `ue4ss\`
+  (`UE4SS.dll`, `UE4SS-settings.ini`, `Mods\`). Log: `ue4ss\UE4SS.log`. Game build `18247588`.
+- Configured via `ue4ss\Mods\mods.txt` (authoritative in 3.0.1; `mods.json` kept in step). Left on:
+  `LoadingBugWorkaroundMod`, plus our read-only research mods `DumpMod` (object + CXX header dump
+  ~90 s after the first PlayerController; now off) and `ProbeMod` (live facts, 150 s). Default
+  `Keybinds`, `ConsoleEnablerMod`, `BPModLoaderMod`, cheat/console mods are off.
+- Tested: launch offline, load an existing single-player save, normal play, no freecam, no
+  Lua errors. An earlier freecam on a freshly created save did not repeat with UE4SS on;
+  cause unknown (not in the log).
+- Dumps (git-ignored, `work/dumps/`): `ObjectDump_world.txt` (89 MB), `CXXHeaderDump_world/`
+  (2,096 files; native classes in `Maine.hpp`, `Engine.hpp`, ...), `UE4SS_probe.log`.
+- Lua `ExecuteInGameThread` + `UEHelpers` worked for all probe calls. UE4SS Lua supports
+  `RegisterHook`, `NotifyOnNewObject`, `FindAllOf`, `StaticFindObject`.
 
-### Hook points
+### Hook points and how each was confirmed
 
-Not researched yet; blocked on UE4SS dumps. List to fill: view update
-(`PlayerCameraManager`), pawn capsule height, input disable, god mode, HUD widgets,
-autosave trigger, collision/foliage storage (`InstancedStaticMeshComponent`/HISM), streaming.
+| Need | Finding | Confirmed by |
+|---|---|---|
+| Player controller | `BP_SurvivalPlayerController_C` (native `ASurvivalPlayerController`, `Maine.hpp:7328`) | probe (live) |
+| Player pawn | `BP_SurvivalPlayerCharacter_Male02_C` (also `_Gellarde`, base `BP_SurvivalPlayerCharacter_C`); native `ASurvivalPlayerCharacter : ASurvivalCharacter : ACharacter` (`Maine.hpp:6969`, `6452`) | probe (live) |
+| Camera manager | **Stock `/Script/Engine.PlayerCameraManager`** (not subclassed). `ViewTarget.Target` = the pawn, FOV 90 | probe (live) |
+| View update to hook | `PlayerCameraManager:BlueprintUpdateCamera` exists but only fires if overridden, so it is not the hook. Options: native hook of `APlayerCameraManager::UpdateCamera`/`DoUpdateCamera` (C++ UE4SS mod, signature scan), or per-frame overwrite of `ViewTarget.POV` after the update. Grounded also has `Maine.ViewControl:UpdateCamera` and `ASurvivalCharacter::UpdateCameraDisplayMode` (first/third person) | dump; **hook choice untested** |
+| Capsule | Half height **100.0 cm**, radius 34.0 cm, actor scale 1.0 (character is 200 cm tall in engine units). Kid-scale factor `s = H/175 = 200/175 = 1.14` | probe (live) |
+| Units / pose sample | POV and pawn in cm. Pawn at (-25677, -6206, 1281) in `AR_00_World_Rel` | probe (live) |
+| Move/look input lock | `AController:SetIgnoreMoveInput(bool)`, `SetIgnoreLookInput`, `ResetIgnoreInputFlags`, `IsMoveInputIgnored`/`IsLookInputIgnored` (both false in normal play) | dump + probe read |
+| Damage / god mode | No player god-mode flag (`bGodMode` belongs to `USurvivalAutoPlayerTestSettings`, an auto-test class). Candidates: pawn `bCanBeDamaged` (Actor flag, true now) and `UHealthComponent` (`pawn.HealthComponent` exists; `bCanDieFromDamage`, `OnDamaged`/`OnDeath`). `USurvivalCheatManager` has `InfiniteDamage`/`TryDamage` only | dump + probe |
+| HUD | One root widget **`UI_HUD_C`** (single instance, owned by `BP_SurvivalGameInstance_C`) with all HUD pieces as children (`UI_SCAB`, `UI_HotBar`, `UI_Crosshair`, `UI_NotificationLog`, ...). 1,599 UserWidgets exist, 258 visible. Hiding the root should hide all of it and avoids the shared-name bug. `AHUD` = `UI_FirstPersonHUD_C`. Untested: `SetVisibility` on the root and restore | probe (live) |
+| Autosave | `USaveLoadManager` (live class `MicrosoftSaveLoadManager`; reach via `SurvivalGameplayStatics:GetSaveLoadManager(WorldContext)`): `PauseSave()`, `UnpauseSave()`, `RequestAutoSave()`, `Save(ESaveGameType)`, `OnSaveBegin`, `IsLoading()`. Whether `PauseSave` blocks autosave is **untested**. Settings `AutosaveInterval`/`AutosavesNumber` live in `MaineGameUserSettings` (never write) | dump + probe |
+| Level streaming | The yard is **one persistent level `AR_00_World_Rel` with 98 streaming levels: 97 `LevelStreamingAlwaysLoaded` + 1 `LevelStreamingDynamic`; no WorldComposition.** Everything is loaded all the time, so the drone needs no streaming source and static collision exists everywhere | probe (live) + dump counts |
+| Far creatures | Grounded has its own LOD actor system (`UBaseLODActor`: `ProxyActor`/`StandInActor` vs `FullActor`, `ConvertToFullActorBlocking`). Far creatures may exist only as proxies. **Open question for the bugs phase** | dump only |
+| Foliage / instanced collision | 877,904 instances in 5,868 components: 3,219 `InstancedStaticMeshComponent`, 2,645 `FoliageInstancedStaticMeshComponent`, 4 `HierarchicalInstancedStaticMeshComponent`, across 69 `InstancedFoliageActor`s. 3,666 components with instances report collision enabled. Grass is mostly many small ISM components, not a few huge HISMs. Per-instance collision response against `Pawn` not yet read | probe (live) |
+| Player collision | Capsule profile `Pawn`, object type 2 (Pawn), collision enabled value 1 (QueryOnly). Use this channel to decide what "the player collides with" | probe (live) |
+
+### Open items for next phases
+
+1. Choose and test the camera hook (native `UpdateCamera` vs POV overwrite); measure cost.
+2. Confirm `PauseSave()` blocks autosave, and that `bCanBeDamaged=false` or the health component protects the parked pawn.
+3. Test hiding `UI_HUD_C` and restoring it, and the control-lock flags on the real pawn.
+4. Read collision responses of foliage ISM components against the `Pawn` channel and their body-setup shapes;
+   measure instance counts within 30 m of the player.
+5. Liftoff: runtime tests listed above (focus patch, telemetry file, `DroneObjectCollider` injection, free-flight
+   loader entry point, camera node and FOV).
