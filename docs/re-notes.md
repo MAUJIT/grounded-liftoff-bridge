@@ -240,3 +240,15 @@ Test: Free Flight, offline, Radiomaster Pocket, hover, tab out ~15 s with thrott
    measure instance counts within 30 m of the player.
 5. Liftoff: runtime tests listed above (focus patch, telemetry file, `DroneObjectCollider` injection, free-flight
    loader entry point, camera node and FOV).
+
+## Phase 2 build status (2026-12-13, untested in game)
+
+Shared-memory ghost flight is written, unit-tested where possible and installed in both games:
+`docs/protocol.md` (layout), `docs/phase2-test.md` (steps), `liftoff-probe/` (publisher), `grounded-mod/BridgeMod/`
+(UE4SS Lua reader/camera; chosen over C++ because there is no C++ toolchain and Lua can read the file-backed map
+with plain `io.open`). Camera approach: spawn a `CameraActor`, `SetViewTargetWithBlend`, move it every ~8 ms
+via `LoopAsync` + `ExecuteInGameThread` (one-frame lag expected). Restores view target, input, HUD, autosave and
+`bCanBeDamaged` on stop. API names were checked against the header dump (`SetCanBeDamaged` is not a UFunction, so
+the property is set directly). Lua syntax was checked with MoonSharp; behaviour inside UE4SS is not yet seen.
+Open questions this test answers: does the `LoopAsync` camera update feel smooth, does the HUD root hide cleanly,
+does `PauseSave` run, does `bCanBeDamaged=false` stick, is the roll sign right.

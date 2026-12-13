@@ -21,10 +21,15 @@ namespace BridgeProbe
     {
         const bool PatchFocus = true;
         float nextTick;
-        bool rewiredDone, droneCensusDone, joyLogged;
+        bool droneCensusDone, joyLogged;
         object lastDrone;
         Rigidbody rb;
         Harmony harmony;
+        Shm shm;
+        Camera flightCam;
+        float nextFlag;
+        bool prevIgnore; bool rewiredChanged;
+        int tickN;
 
         void Awake()
         {
@@ -34,6 +39,7 @@ namespace BridgeProbe
             if (PatchFocus) { try { PatchFocusChecks(); } catch (Exception e) { Logger.LogError("focus patch: " + e); } }
             SceneManager.sceneLoaded += (s, m) => { Logger.LogInfo($"sceneLoaded {s.name} mode={m}"); EnsureTicker(); };
             SceneManager.sceneUnloaded += s => Logger.LogInfo($"sceneUnloaded {s.name}");
+            try { shm = new Shm(); Logger.LogInfo("shm: " + Shm.StatePath); } catch (Exception e) { Logger.LogError("shm: " + e); }
             EnsureTicker(); Logger.LogInfo($"fixedDeltaTime={Time.fixedDeltaTime} gravity={Physics.gravity} solverIter={Physics.defaultSolverIterations}");
         }
 
@@ -69,13 +75,17 @@ namespace BridgeProbe
             }
         }
 
+        // Liftoff's own isFocused checks read this: true while the Grounded mod holds the bridge active.
+        public static bool FocusOverride() { return BridgeOn || Application.isFocused; }
+        public static volatile bool BridgeOn;
+
         static IEnumerable<CodeInstruction> FocusTranspiler(IEnumerable<CodeInstruction> ins)
         {
             var target = AccessTools.PropertyGetter(typeof(Application), nameof(Application.isFocused));
             foreach (var i in ins)
             {
                 if ((i.opcode == System.Reflection.Emit.OpCodes.Call || i.opcode == System.Reflection.Emit.OpCodes.Callvirt) && i.operand as MethodInfo == target)
-                    yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Ldc_I4_1) { labels = i.labels, blocks = i.blocks };
+                    yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Call, AccessTools.Method(typeof(Probe), nameof(FocusOverride))) { labels = i.labels, blocks = i.blocks };
                 else yield return i;
             }
         }
@@ -98,46 +108,96 @@ namespace BridgeProbe
         {
             public Probe owner;
             void Update() { owner.Update(); }
+            void LateUpdate() { owner.Publish(); }
             void OnDestroy() { owner.Logger.LogWarning("ticker destroyed"); }
         }
 
+        FlightManager fmCached; float nextFm; bool armed, crashed, subscribed;
+
         internal void Update()
         {
+            if (Time.unscaledTime >= nextFlag)
+            {
+                nextFlag = Time.unscaledTime + 0.25f;
+                try { UpdateActive(); } catch (Exception e) { Logger.LogError("active: " + e.Message); }
+            }
             if (Time.unscaledTime < nextTick) return;
-            nextTick = Time.unscaledTime + 1f;
+            nextTick = Time.unscaledTime + (BridgeOn ? 2f : 10f);
             try { Tick(); } catch (Exception e) { Logger.LogError("tick: " + e.Message); }
+        }
+
+        void UpdateActive()
+        {
+            bool on = Shm.BridgeActive();
+            if (on != BridgeOn) { BridgeOn = on; Logger.LogInfo("bridge active=" + on); }
+            if (!Rewired.ReInput.isReady) return;
+            var cfg = Rewired.ReInput.configuration;
+            if (on && !rewiredChanged)
+            {
+                prevIgnore = cfg.ignoreInputWhenAppNotInFocus; cfg.ignoreInputWhenAppNotInFocus = false; rewiredChanged = true;
+                Logger.LogInfo($"rewired: ignoreInputWhenAppNotInFocus {prevIgnore} -> false (memory only)");
+            }
+            else if (!on && rewiredChanged)
+            {
+                cfg.ignoreInputWhenAppNotInFocus = prevIgnore; rewiredChanged = false;
+                Logger.LogInfo($"rewired: ignoreInputWhenAppNotInFocus restored to {prevIgnore}");
+            }
+        }
+
+        void RefreshDrone()
+        {
+            if (Time.unscaledTime < nextFm) return;
+            nextFm = Time.unscaledTime + 0.5f;
+            fmCached = UnityEngine.Object.FindObjectOfType<FlightManager>();
+            if (!flightCam)
+                foreach (var c in Camera.allCameras) if (c.name == "FlightCamera") { flightCam = c; break; }
+            if (fmCached != null && !subscribed)
+            {
+                subscribed = true;
+                fmCached.onPlayerDroneArmed += () => { armed = true; crashed = false; };
+                fmCached.onDroneCrashed += () => { crashed = true; };
+                fmCached.onDroneResetStart += () => { armed = false; crashed = false; };
+            }
+            object drone = fmCached != null ? fmCached.CurrentDrone : null;
+            if (!ReferenceEquals(drone, lastDrone)) { lastDrone = drone; rb = drone != null ? FindRigidbody(drone) : null; droneCensusDone = false; }
+            if (drone != null && !droneCensusDone && rb != null) { droneCensusDone = true; Census(fmCached, drone); }
+        }
+
+        internal void Publish()
+        {
+            if (shm == null) return;
+            try
+            {
+                RefreshDrone();
+                var s = new Shm.Sample { Time = Time.unscaledTimeAsDouble, Frame = (ulong)Time.frameCount };
+                if (rb && flightCam)
+                {
+                    var t = flightCam.transform; var q = t.rotation; var p = t.position;
+                    PoseMath.ToUe(p.x, p.y, p.z, out s.CamX, out s.CamY, out s.CamZ);
+                    PoseMath.UeRotator(q.x, q.y, q.z, q.w, out s.Pitch, out s.Yaw, out s.Roll);
+                    s.FovV = flightCam.fieldOfView;
+                    var dp = rb.position; var dv = rb.velocity; var dw = rb.angularVelocity;
+                    PoseMath.ToUe(dp.x, dp.y, dp.z, out s.DX, out s.DY, out s.DZ);
+                    PoseMath.ToUe(dv.x, dv.y, dv.z, out s.VX, out s.VY, out s.VZ);
+                    PoseMath.ToUe(dw.x, dw.y, dw.z, out s.WX, out s.WY, out s.WZ);
+                    s.Mass = rb.mass;
+                    s.Flags = 1u | (armed ? 2u : 0u) | (crashed ? 4u : 0u);
+                }
+                shm.Write(s);
+            }
+            catch (Exception e) { if (tickN++ < 3) Logger.LogError("publish: " + e); }
         }
 
         void Tick()
         {
             var sb = new StringBuilder();
-            sb.Append($"focused={Application.isFocused} bg={Application.runInBackground} ts={Time.timeScale:F3}");
-
-            if (!rewiredDone && Rewired.ReInput.isReady)
+            sb.Append($"focused={Application.isFocused} bridge={BridgeOn} bg={Application.runInBackground} ts={Time.timeScale:F3} armed={armed} crashed={crashed}");
+            if (Rewired.ReInput.isReady && Rewired.ReInput.controllers.joystickCount > 0 && !joyLogged)
             {
-                rewiredDone = true;
-                var cfg = Rewired.ReInput.configuration;
-                Logger.LogInfo($"rewired: ignoreInputWhenAppNotInFocus was {cfg.ignoreInputWhenAppNotInFocus}; setting false");
-                cfg.ignoreInputWhenAppNotInFocus = false;
-                Logger.LogInfo($"rewired: joysticks={Rewired.ReInput.controllers.joystickCount}");
+                joyLogged = true; var j = Rewired.ReInput.controllers.Joysticks[0];
+                Logger.LogInfo($"rewired: joystick0 '{j.name}' axes={j.axisCount}");
             }
-            if (Rewired.ReInput.isReady && Rewired.ReInput.controllers.joystickCount > 0)
-            {
-                var j = Rewired.ReInput.controllers.Joysticks[0];
-                if (!joyLogged) { joyLogged = true; Logger.LogInfo($"rewired: joystick0 '{j.name}' axes={j.axisCount} hw={j.hardwareName}"); }
-                sb.Append(" axes=");
-                for (int a = 0; a < Math.Min(j.axisCount, 8); a++) sb.Append(j.GetAxisRaw(a).ToString("F2")).Append(',');
-            }
-
-            var fm = UnityEngine.Object.FindObjectOfType<FlightManager>();
-            object drone = fm != null ? fm.CurrentDrone : null;
-            if (drone != null)
-            {
-                if (!ReferenceEquals(drone, lastDrone)) { lastDrone = drone; rb = FindRigidbody(drone); droneCensusDone = false; }
-                if (rb != null)
-                    sb.Append($" pos={rb.position:F2} vel={rb.velocity:F2} angv={rb.angularVelocity.magnitude:F2}");
-                if (!droneCensusDone) { droneCensusDone = true; Census(fm, drone); }
-            }
+            if (rb) sb.Append($" pos={rb.position:F2} vel={rb.velocity.magnitude:F2}");
             Logger.LogInfo(sb.ToString());
         }
 
@@ -192,10 +252,6 @@ namespace BridgeProbe
             for (int i = 0; i < 32; i++) { var nm = LayerMask.LayerToName(i); if (!string.IsNullOrEmpty(nm)) layers.Append(i).Append('=').Append(nm).Append(' '); }
             L.LogInfo("layers: " + layers);
             L.LogInfo($"scene active={SceneManager.GetActiveScene().name} loaded={SceneManager.sceneCount}");
-            fm.onDroneResetStart += () => L.LogInfo("event: onDroneResetStart");
-            fm.onDroneResetDone += () => L.LogInfo("event: onDroneResetDone");
-            fm.onDroneCrashed += () => L.LogInfo("event: onDroneCrashed");
-            fm.onPlayerDroneArmed += () => L.LogInfo("event: onPlayerDroneArmed");
             L.LogInfo("=== end census ===");
         }
     }

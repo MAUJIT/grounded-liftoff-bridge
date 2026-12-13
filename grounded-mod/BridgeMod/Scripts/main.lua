@@ -1,0 +1,223 @@
+-- Grounded x Liftoff bridge, ghost-flight prototype (UE4SS Lua). Solo play only.
+-- F8 start/stop FPV view, F9 re-zero (put the ghost back at the character), F10 emergency restore.
+-- Reads %LOCALAPPDATA%\grounded-liftoff-bridge\state.bin written by the Liftoff plugin (docs/protocol.md).
+-- Memory-only changes: view target, input ignore flags, HUD visibility, autosave pause, can-be-damaged flag.
+-- Everything is put back on stop. Nothing is written to Grounded's saves or settings.
+
+local UEH = require("UEHelpers")
+
+local CFG = {
+    world_scale   = 200 / 175,  -- s = capsule height (200 cm) / 175 cm; 1 Liftoff metre = 100*s cm
+    start_forward = 150,        -- cm in front of the character where the ghost starts
+    aspect        = 16 / 9,     -- display aspect, to turn Liftoff's vertical FOV into UE's horizontal FOV
+    fov_mult      = 1.0,
+    max_hfov      = 150,
+    roll_sign     = 1,          -- flip to -1 if the horizon banks the wrong way
+    stale_after   = 1.5,        -- seconds without a new Liftoff frame before holding position
+    hide_hud      = true,
+    pause_autosave= true,
+    invulnerable  = true,
+}
+
+local DIR   = (os.getenv("LOCALAPPDATA") or ".") .. "\\grounded-liftoff-bridge\\"
+local STATE = DIR .. "state.bin"
+local FLAG  = DIR .. "active.flag"
+
+local S = { running = false, busy = false }
+
+local function log(fmt, ...) print(string.format("[Bridge] " .. fmt .. "\n", ...)) end
+local function try(label, f, ...)
+    local ok, r = pcall(f, ...)
+    if not ok then log("%s: ERROR %s", label, tostring(r)) end
+    return ok and r or nil
+end
+
+-- ---------- state reader (seqlock, docs/protocol.md) ----------
+local function readState()
+    local f = io.open(STATE, "rb")
+    if not f then return nil, "no file" end
+    local d = f:read(256)
+    f:close()
+    if not d or #d < 256 then return nil, "short" end
+    local magic, ver, seq, flags = string.unpack("<I4I4I4I4", d, 1)
+    local seqEnd = string.unpack("<I4", d, 253)
+    if magic ~= 0x47445242 or ver ~= 1 then return nil, "bad header" end
+    if seq ~= seqEnd or seq % 2 == 1 then return nil, "torn" end
+    local t, frame = string.unpack("<dI8", d, 17)
+    local cx, cy, cz, pitch, yaw, roll, fov = string.unpack("<fffffff", d, 33)
+    local dx, dy, dz, vx, vy, vz = string.unpack("<ffffff", d, 65)
+    return { seq = seq, flags = flags, t = t, frame = frame, cx = cx, cy = cy, cz = cz,
+             pitch = pitch, yaw = yaw, roll = roll, fov = fov, dx = dx, dy = dy, dz = dz, vx = vx, vy = vy, vz = vz }
+end
+
+local function touchFlag()
+    local f = io.open(FLAG, "wb")
+    if f then f:write(tostring(os.time())); f:close() end
+end
+
+local function rad(d) return d * math.pi / 180 end
+
+-- ---------- per-frame update (game thread) ----------
+local function step()
+    if not S.running then return end
+    local st, why = readState()
+    local now = os.clock()
+    if not st then
+        S.lastWhy = why
+        return
+    end
+    if st.flags % 2 == 0 then S.noDrone = true return end
+    S.noDrone = false
+    if S.lastT ~= st.t then S.lastT = st.t; S.lastNew = now end
+    local stale = (now - (S.lastNew or now)) > CFG.stale_after
+    if stale then
+        if not S.warnedStale then S.warnedStale = true; log("Liftoff frames stopped (menu, pause or closed); holding the camera") end
+        return
+    end
+    S.warnedStale = false
+
+    if not S.ref or S.rezero then
+        S.ref = { x = st.cx, y = st.cy, z = st.cz, yaw = st.yaw }
+        S.rezero = false
+        local pawn = S.pc.Pawn
+        local loc = pawn:K2_GetActorLocation()
+        local half = S.capsuleHalf
+        local yawP = S.pc:GetControlRotation().Yaw
+        S.baseYaw = yawP
+        S.base = { x = loc.X + math.cos(rad(yawP)) * CFG.start_forward,
+                   y = loc.Y + math.sin(rad(yawP)) * CFG.start_forward,
+                   z = loc.Z - half }
+        S.yawOff = yawP - st.yaw
+        log("reference set: base=(%.0f,%.0f,%.0f) cm yawOff=%.1f deg; liftoff cam=(%.2f,%.2f,%.2f) m yaw=%.1f",
+            S.base.x, S.base.y, S.base.z, S.yawOff, st.cx, st.cy, st.cz, st.yaw)
+    end
+
+    local rx, ry, rz = st.cx - S.ref.x, st.cy - S.ref.y, st.cz - S.ref.z
+    local a = rad(S.yawOff)
+    local ca, sa = math.cos(a), math.sin(a)
+    local k = 100 * CFG.world_scale
+    local px = S.base.x + (rx * ca - ry * sa) * k
+    local py = S.base.y + (rx * sa + ry * ca) * k
+    local pz = S.base.z + rz * k
+
+    local cam = S.cam
+    cam:K2_SetActorLocation({ X = px, Y = py, Z = pz }, false, {}, true)
+    cam:K2_SetActorRotation({ Pitch = st.pitch, Yaw = st.yaw + S.yawOff, Roll = st.roll * CFG.roll_sign }, true)
+
+    local v = math.rad(st.fov * CFG.fov_mult)
+    local h = math.deg(2 * math.atan(math.tan(v / 2) * CFG.aspect))
+    if h > CFG.max_hfov then h = CFG.max_hfov elseif h < 5 then h = 5 end
+    S.cam.CameraComponent.FieldOfView = h
+
+    S.frames = (S.frames or 0) + 1
+    if now - (S.lastLog or 0) > 5 then
+        S.lastLog = now
+        log("flying: cam=(%.0f,%.0f,%.0f) rot=(%.1f,%.1f,%.1f) hfov=%.0f frames=%d", px, py, pz, st.pitch, st.yaw + S.yawOff, st.roll, h, S.frames)
+        if CFG.hide_hud and S.hud and S.hud:IsValid() and S.hud:GetVisibility() ~= 1 then S.hud:SetVisibility(1) end
+    end
+end
+
+-- ---------- start / stop ----------
+local function restore()
+    local pc = S.pc
+    if S.cam and S.cam:IsValid() then
+        if pc and pc:IsValid() and S.pawn and S.pawn:IsValid() then
+            try("view target back", function() pc:SetViewTargetWithBlend(S.pawn, 0.0, 0, 0.0, false) end)
+        end
+        try("destroy cam", function() S.cam:K2_DestroyActor() end)
+    end
+    if S.lockedInput and pc and pc:IsValid() then
+        try("unlock move", function() pc:SetIgnoreMoveInput(false) end)
+        try("unlock look", function() pc:SetIgnoreLookInput(false) end)
+    end
+    if S.hud and S.hud:IsValid() and S.hudPrev ~= nil then try("hud", function() S.hud:SetVisibility(S.hudPrev) end) end
+    if S.slm and S.slm:IsValid() and S.pausedSave then try("unpause save", function() S.slm:UnpauseSave() end) end
+    if S.pawn and S.pawn:IsValid() and S.damagePrev ~= nil then try("damage flag", function() S.pawn.bCanBeDamaged = S.damagePrev end) end
+    os.remove(FLAG)
+end
+
+local function stop(reason)
+    if not S.running then return end
+    S.running = false
+    log("stopping (%s)", reason or "user")
+    try("restore", restore)
+    S.cam, S.ref, S.base, S.hud, S.slm = nil, nil, nil, nil, nil
+    S.lockedInput, S.pausedSave, S.damagePrev, S.hudPrev = nil, nil, nil, nil
+    log("stopped; view, input, HUD, autosave and damage flag restored")
+end
+
+local function start()
+    if S.running then return end
+    local pc = UEH.GetPlayerController()
+    if not (pc and pc:IsValid()) then log("no player controller (not in a world)") return end
+    local pawn = pc.Pawn
+    if not (pawn and pawn:IsValid()) then log("no pawn") return end
+    local st = readState()
+    if not st or st.flags % 2 == 0 then
+        log("no Liftoff data yet. Start Liftoff, enter Free Flight, then press F8 again.")
+        return
+    end
+    S = { running = true, busy = false, pc = pc, pawn = pawn }
+    touchFlag()
+    S.capsuleHalf = try("capsule", function() return pawn.CapsuleComponent:GetScaledCapsuleHalfHeight() end) or 100
+    local world = UEH.GetWorld()
+    local loc = pawn:K2_GetActorLocation()
+    S.cam = world:SpawnActor(StaticFindObject("/Script/Engine.CameraActor"), { X = loc.X, Y = loc.Y, Z = loc.Z + 50 }, { Pitch = 0, Yaw = 0, Roll = 0 })
+    if not (S.cam and S.cam:IsValid()) then log("could not spawn camera") S.running = false return end
+    try("cam setup", function() S.cam.CameraComponent.bConstrainAspectRatio = false end)
+    pc:SetViewTargetWithBlend(S.cam, 0.0, 0, 0.0, false)
+
+    try("input lock", function() pc:SetIgnoreMoveInput(true); pc:SetIgnoreLookInput(true); S.lockedInput = true end)
+    if CFG.hide_hud then
+        try("hud hide", function()
+            local hud = FindFirstOf("UI_HUD_C")
+            if hud and hud:IsValid() then S.hud = hud; S.hudPrev = hud:GetVisibility(); hud:SetVisibility(1) end
+        end)
+    end
+    if CFG.pause_autosave then
+        try("pause save", function()
+            local gs = StaticFindObject("/Script/Maine.Default__SurvivalGameplayStatics")
+            S.slm = gs:GetSaveLoadManager(UEH.GetWorldContextObject())
+            S.slm:PauseSave(); S.pausedSave = true
+        end)
+    end
+    if CFG.invulnerable then
+        try("invulnerable", function() S.damagePrev = pawn.bCanBeDamaged; pawn.bCanBeDamaged = false end)
+    end
+    log("FPV started (hud=%s save=%s damagePrev=%s). F8 stop, F9 re-zero, F10 emergency restore.",
+        tostring(S.hud ~= nil), tostring(S.pausedSave), tostring(S.damagePrev))
+
+    local runId = S
+    LoopAsync(8, function()
+        if S ~= runId or not S.running then return true end
+        if not S.busy then
+            S.busy = true
+            ExecuteInGameThread(function()
+                local ok, e = pcall(step)
+                if not ok then log("step error: %s", tostring(e)); stop("error") end
+                S.busy = false
+            end)
+        end
+        return false
+    end)
+    LoopAsync(1000, function()
+        if S ~= runId or not S.running then return true end
+        touchFlag()
+        return false
+    end)
+end
+
+RegisterKeyBind(Key.F8, function()
+    ExecuteInGameThread(function()
+        if S.running then stop("F8") else try("start", start) end
+    end)
+end)
+RegisterKeyBind(Key.F9, function() if S.running then S.rezero = true; log("re-zero requested") end end)
+RegisterKeyBind(Key.F10, function() ExecuteInGameThread(function() stop("F10") end) end)
+
+-- a new world (loading a save, going to the menu) invalidates our objects: stop cleanly
+NotifyOnNewObject("/Script/Engine.PlayerController", function()
+    if S.running then ExecuteInGameThread(function() S.running = false; os.remove(FLAG); log("world changed; bridge reset") end) end
+end)
+
+log("BridgeMod loaded. F8 = start/stop FPV (needs Liftoff in Free Flight with the BridgeProbe plugin).")
