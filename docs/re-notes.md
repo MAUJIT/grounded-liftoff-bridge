@@ -11,7 +11,7 @@ seen running.
 | Area | State |
 |---|---|
 | Liftoff static analysis | Done (below) |
-| Liftoff runtime checks (unfocused input, telemetry) | Not run; need BepInEx / a test flight, which need Mason's OK |
+| Liftoff runtime checks | Done with `liftoff-probe` (below). Telemetry file not yet written/tested |
 | Grounded UE4SS | Installed (Nexus mod 198), works on the tested save |
 | Grounded dumps and hook points | Done: in-world dumps plus a live probe (below) |
 
@@ -121,8 +121,7 @@ Liftoff's settings/telemetry folder is `Application.persistentDataPath` =
   since names are obfuscated) or patch `Application.get_isFocused` itself to return true;
   check Rewired's joystick source (Raw Input / DirectInput) still delivers when unfocused.
   A second, unused class `O15235` also checks focus (arm/disarm hint); ignore.
-- **Answer to the unfocused-input question: as shipped, no.** Throttle and yaw read zero when
-  unfocused. It is fixable from a plugin; the fix needs a runtime test.
+- **Answer to the unfocused-input question: as shipped, no; with our patch, yes** (see runtime probe results).
 
 ### Camera, FOV, uptilt [lead]
 
@@ -153,6 +152,46 @@ Liftoff's settings/telemetry folder is `Application.persistentDataPath` =
 - Pause: Liftoff pauses by `Time.timeScale` (`0.001` input menu, `float.Epsilon` photo mode,
   `1` resume). The plugin can use the same, but the drone `FixedUpdate` runs off
   `fixedDeltaTime`, so timeScale 0 stops physics.
+
+## Liftoff runtime probe results [confirmed on a live flight, 2026-12-13]
+
+Plugin: `liftoff-probe/` (BepInEx 5, read-only, logs to `BepInEx\LogOutput.log`; copies in `work/dumps/liftoff_probe2.log`).
+Test: Free Flight, offline, Radiomaster Pocket, hover, tab out ~15 s with throttle held, back, crash, reset.
+
+- **Unfocused input: SOLVED.** With the plugin, `Application.isFocused` read False for 6 s while the drone kept
+  flying at ~12 m/s and altitude held (throttle stick held at -0.39), Rewired kept delivering axes. Patch that works:
+  `Application.runInBackground = true`; `ReInput.configuration.ignoreInputWhenAppNotInFocus = false` (was True);
+  Harmony transpiler replacing every `call Application.get_isFocused` with `ldc.i4.1` in Assembly-CSharp (exactly
+  **3 methods** call it: the throttle getter, the yaw getter and the unused arm-hint class). Found by scanning the
+  assembly with Mono.Cecil at startup, so it survives re-obfuscation. Not yet tested: changing the throttle *while*
+  unfocused (axes were stable); the stick moved a little and the flight stayed controlled.
+- **BepInEx gotcha:** the plugin's own GameObject is disabled and destroyed right after chainloader startup (its
+  `Update` never runs). Create a separate `HideAndDontSave` + `DontDestroyOnLoad` object and tick from that
+  (`EnsureTicker` in `Probe.cs`). Static event callbacks (`SceneManager.sceneLoaded`) keep working.
+- **Input device:** Rewired sees `Radiomaster Pocket Joystick`, 1 joystick, 32 axes. Raw axes order observed:
+  [0]=roll, [1]=pitch, [2]=throttle (-1 = low), [3]=yaw (AETR-like), others -1 (switches/aux).
+- **Scenes:** `SplashScreen`, `LoadingScreen` (Single), `MainMenu` (Additive), `LevelSelectMenu`; a flight loads one
+  additive scene named by a GUID hash (`f881a414...` for this map) between loading screens. Reset events fire:
+  `onDroneResetStart/Done`, `onPlayerDroneArmed` (drone auto respawns after a crash, then the reset key resets).
+- **Drone body:** the `FlightManager.CurrentDrone` object holds a `Rigidbody` (read via a field of type Rigidbody;
+  property names are obfuscated, find by type). `mass 0.6097 kg, drag 0, angularDrag 10, Interpolate,
+  ContinuousDynamic, maxAngularVelocity 36`. Colliders on layer `Drone`: box/capsule/sphere child colliders; the 4
+  propeller BoxColliders are **disabled** (props hit by raycast). `Physics.gravity (0,-9.81,0)`, `fixedDeltaTime 0.01`,
+  `defaultSolverIterations 6`. Drone start pose in this map `(-26.22, 2.99, 28.65)` m.
+- **Cameras:** `FlightCamera` (no parent) `fov=117` (vertical, includes lens profile), world euler pitch 330.2 = about
+  **30 degrees uptilt** relative to level, depth 0. `UIOverlayCamera` child of it, fov 60, depth 2, culling mask
+  0x800000 (layer 23). **OSD: canvas `DroneHUD_Custom(Clone)` is `ScreenSpaceCamera` rendered by `UIOverlayCamera`.**
+  Giving that camera a transparent `targetTexture` should capture the OSD (untested). Other canvases are overlay.
+- **Collision census in a loaded map:** `DroneObjectCollider` x68,237, `DroneSoftCollider` x5,776,
+  `DroneKillCollider` x138, `DroneTerrainCollider` x2, `DroneStickCollider` x0. `DroneObjectCollider.collisionMaterial`
+  is a `DroneCollisionMaterial` ScriptableObject; **26 are loaded and found by
+  `Resources.FindObjectsOfTypeAll<DroneCollisionMaterial>()`**, e.g. `TerrainFoliage01` (hard dmg 1, soft 0.3/s),
+  `TerrainDirtBrown01`/`TerrainGravel01` (1.5), `TreeWood01` (3.5), `ObjectRock01` (4), `ObjectPlasticSoft01` (1.5),
+  `ObjectFabric01` (1). So the plugin can add `DroneObjectCollider` + one of these materials to injected colliders.
+  Trees use a dedicated layer `DroneCollidableTrees` (20); layer list also has `Drone`, `DroneOverlay` (17), `Water`
+  (4), `VehicleGround` (6).
+- Next Liftoff-side unknowns: how to start a free-flight level from code (no UI), and changing throttle while
+  unfocused (expected fine).
 
 ## Grounded (UE 4.27)
 
