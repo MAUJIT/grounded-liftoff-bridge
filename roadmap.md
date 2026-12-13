@@ -1,0 +1,118 @@
+# Roadmap
+
+Plan for the Grounded x Liftoff FPV bridge. Status as of 2026-12-13. Findings and hook points are in
+`docs/re-notes.md`; the wire format is in `docs/protocol.md`. Each step ends in something Mason can fly or judge.
+
+## Where we are
+
+| Done | What |
+|---|---|
+| Phase 1 | Research spike: both games decompiled/dumped, hook points and risks recorded |
+| Phase 2 | Ghost flight over shared memory: Liftoff plugin publishes the camera pose, a Grounded UE4SS Lua mod flies a camera through the yard (F8 start/stop, F9 re-zero, F10 restore). Axes and feel correct; restore of view, input, HUD, autosave and damage flag works |
+
+Known issues carried forward: Grounded stutters while the bridge runs (cause unknown, instrumented, see step 1); flying
+out of Liftoff's map kills the drone; Liftoff's own map and buildings collide with the drone; starting both games by hand
+is slow.
+
+## Step 1: Find and fix the stutter (in progress)
+
+- Instrumentation is in: per-step cost and step rate in the Grounded mod, Liftoff fps and physics rate in the plugin.
+- Changes already made, untested: Liftoff cameras are disabled while the bridge is active; the Lua reader keeps the
+  state file open instead of reopening it ~100 times a second.
+- Next candidates if it persists: lower the Lua step rate to match the display, hook a real per-frame function instead
+  of `LoopAsync`, pin Liftoff to fewer CPU cores or lower its priority, cap its frame rate, check VRAM pressure.
+- Done when: Grounded holds 60+ fps with the bridge on (Mason's judgement plus the logged numbers).
+
+## Step 2: Blank world in Liftoff
+
+Replace Liftoff's map with a minimal scene so only Grounded's geometry exists.
+- Find the smallest free-flight environment, or load one and strip it (renderers, colliders, kill volumes,
+  skybox objects), keeping the drone, its camera and the HUD canvas.
+- Own boundary: a big invisible ground plane (until real terrain collision exists) and a ceiling, with a soft
+  response instead of the map's kill volumes.
+- Plugin takes over level loading, spawn point, reset (radio switch and crash) and pause; no menu clicking.
+- Reset puts the drone back at the takeoff point and sends a "reset" flag so the Grounded side can re-zero.
+- Done when: after starting Free Flight (or the plugin's own load), the drone sits in an empty void, flies, resets
+  and cannot be killed by anything but Grounded's shapes.
+
+## Step 3: Dedicated launcher (new)
+
+A small Windows app (.NET, one window plus tray icon) so a test or a flight session is one click.
+- **Settings it stores** (in `%APPDATA%`, never in either game's files): Grounded save to load, Liftoff drone
+  configuration and environment to use, game install paths, scale and tuning values, start behaviour.
+- **Sequence:** start Liftoff through Steam -> wait for the plugin's "ready" handshake (state file with a
+  Liftoff-ready flag) -> the plugin loads the blank free-flight scene and sets up the ideal environment itself ->
+  start Grounded through Steam -> wait for the Grounded mod's handshake -> mod loads the chosen save through the
+  game's own `SaveLoadManager:Load` and starts FPV automatically -> launcher shows a status line for each step
+  ("searching for signal" later).
+- **Ideal Liftoff environment** (applied by the plugin in memory, never saved): blank scene, small window,
+  cameras off (or only the OSD camera on), frame cap and low priority, offline only, free flight, the chosen drone.
+  Liftoff's window kept minimised or off-screen.
+- **Shutdown:** one button closes FPV, restores Grounded (view, input, HUD, autosave), then closes Liftoff. If either
+  game dies the launcher notices and puts the other back.
+- **Safety:** refuses to start if Liftoff is already in an online session, multiplayer or leaderboards; checks game
+  build ids against the tested versions and warns on a mismatch; log files open from the launcher.
+- **Open questions:** how to select a Grounded save without clicking (header data from `SaveLoadManager`,
+  `QuickLoadSaveData`); passing Unity window/performance flags through Steam launch options without editing Steam's
+  config (otherwise the plugin does it after start); whether Steam allows starting the second game while the first is
+  loading.
+- Done when: one click leads from desktop to flying in Grounded with nothing else touched.
+
+## Step 4: Static collision streaming
+
+- Grounded side: find every shape the player collides with near the drone. `CollisionProbe` (F7) learns what is
+  there (static meshes, instanced foliage, landscape, body-setup shapes, collision responses vs. the Pawn channel).
+- Protocol v2: mesh cache (asset path -> mesh bytes sent once), placements (id + transform), add/remove with a grace
+  distance, a command ring from Grounded to Liftoff, a per-frame budget.
+- Liftoff side: build the shapes as static colliders carrying `DroneObjectCollider` and a reused
+  `DroneCollisionMaterial` (26 are loaded, e.g. foliage, dirt, rock, wood), on the drone-collidable layers.
+- Terrain and big objects first, then foliage through the cache. Whole yard is always loaded, so no streaming source
+  is needed.
+- Done when: the drone can land on a leaf, clip a blade of grass and crash into a rock, with frame rate holding.
+
+## Step 5: Visible barrier and yard edge
+
+- Physical boundary in Liftoff (step 2 plus the yard's real extents) and a matching visible one in Grounded: a
+  translucent wall or ring near the edge so you see where the drone will stop or lose signal.
+- Later: a radius limit with analog signal loss instead of a hard wall.
+- Done when: flying toward the edge shows the barrier and the drone is held inside the yard.
+
+## Step 6: Grounded polish
+
+- Character: stays visible at the takeoff spot, invulnerable, pushed-back if moved, restored on landing (basics exist).
+- Smooth the camera: interpolate between Liftoff samples by timestamp; smaller step cost; solo-only guard.
+- HUD hide/restore tested across menus and loading; autosave pause verified to really block autosaves.
+- Done when: fly to the far side of the yard and back, land, and the character, HUD and save are exactly as left.
+
+## Step 7: Picture
+
+- Liftoff's OSD: capture the OSD camera to a transparent texture and get it into Grounded's view. UE4SS Lua cannot
+  draw textures, so options are a C++ mod (needs a toolchain), or a transparent always-on-top overlay window run by
+  the launcher that shows the OSD over Grounded.
+- Lens: wide-angle barrel distortion and Liftoff's FOV, matched by eye. Needs a post-process material (C++ mod or an
+  asset route); research first.
+- Optional analog look (noise, chroma bleed, row glitches), off by default.
+
+## Step 8: Moving bugs
+
+- Send nearby creatures as capsules/spheres with a transform each tick; kinematic bodies in Liftoff.
+- Open question: Grounded keeps far creatures as proxy LOD actors; read positions from the proxy or convert near the
+  drone.
+- Done when: flying into a walking ant knocks the drone around.
+
+## Step 9: Menu, settings, fail-safe
+
+- In-game or launcher menu for scale, FOV, lens, OSD, analog look, collision radius and budget, volume.
+- Recovery when either game dies or a hook faults: camera, input and character come back, mod turns off for the
+  session. Logging on both sides to files Mason can attach.
+
+## Step 10: Package for a friend
+
+- Install steps, a README, pinned game versions (Grounded build `18247588`, Liftoff Unity 2022.3.62), and refusal to run
+  on unknown versions. No game files, dumps or decompiled code in the repo. Pick the licence deliberately (GPL-3.0 if
+  any code is reused from the GTA mod).
+
+## Later
+
+- Co-op (every player runs the mod and draws the drone from a synced pose), Grounded 2, a C++ rewrite of the Grounded
+  side if Lua limits (OSD, lens, per-frame hook) become the blocker.

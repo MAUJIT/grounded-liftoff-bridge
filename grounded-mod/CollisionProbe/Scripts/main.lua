@@ -3,6 +3,12 @@
 local UEH = require("UEHelpers")
 local R = 3000 -- cm around the player
 local function P(fmt, ...) print(string.format("[ColProbe] " .. fmt .. "\n", ...)) end
+local function num(v)
+    if type(v) == "number" then return v end
+    local ok, r = pcall(function() return v:get() end)
+    if ok and type(r) == "number" then return r end
+    return tonumber(tostring(v)) or 0
+end
 local function try(label, f)
     local ok, r = pcall(f)
     if not ok then P("%s: ERROR %s", label, tostring(r)) end
@@ -23,8 +29,8 @@ local function census()
     for _, comp in ipairs(comps) do
         local okb, b = pcall(function() return comp.Bounds end)
         if okb and b then
-            local o, rad = b.Origin, b.SphereRadius
-            local dx, dy, dz = o.X - c.X, o.Y - c.Y, o.Z - c.Z
+            local o, rad = b.Origin, num(b.SphereRadius)
+            local dx, dy, dz = num(o.X) - c.X, num(o.Y) - c.Y, num(o.Z) - c.Z
             if dx * dx + dy * dy + dz * dz <= (R + rad) * (R + rad) then
                 near = near + 1
                 local cls = comp:GetClass():GetFName():ToString()

@@ -30,6 +30,7 @@ namespace BridgeProbe
         float nextFlag;
         bool prevIgnore; bool rewiredChanged;
         int tickN;
+        float lastFpsT, lastFixed; int lastFpsF;
 
         void Awake()
         {
@@ -131,8 +132,10 @@ namespace BridgeProbe
         {
             if (on)
             {
+                int n0 = muted.Count;
                 foreach (var c in Camera.allCameras)   // only enabled cameras: Liftoff keeps simulating, nothing is drawn
                     if (c && c.enabled) { c.enabled = false; muted.Add(c); }
+                if (muted.Count != n0) Logger.LogInfo($"muted {muted.Count - n0} cameras (total {muted.Count})");
             }
             else
             {
@@ -214,6 +217,8 @@ namespace BridgeProbe
                 Logger.LogInfo($"rewired: joystick0 '{j.name}' axes={j.axisCount}");
             }
             if (rb) sb.Append($" pos={rb.position:F2} vel={rb.velocity.magnitude:F2}");
+            float dtT = Time.unscaledTime - lastFpsT; if (dtT > 0.1f) { sb.Append($" fps={(Time.frameCount - lastFpsF) / dtT:F0} fixedHz={(Time.fixedTime - lastFixed) / dtT * 100f:F0}%"); }
+            lastFpsT = Time.unscaledTime; lastFpsF = Time.frameCount; lastFixed = Time.fixedTime;
             Logger.LogInfo(sb.ToString());
         }
 

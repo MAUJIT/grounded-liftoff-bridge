@@ -33,11 +33,15 @@ local function try(label, f, ...)
 end
 
 -- ---------- state reader (seqlock, docs/protocol.md) ----------
+local rf -- kept open: reopening the file ~100x a second can trigger antivirus scans and hitches
 local function readState()
-    local f = io.open(STATE, "rb")
-    if not f then return nil, "no file" end
-    local d = f:read(256)
-    f:close()
+    if not rf then
+        rf = io.open(STATE, "rb")
+        if not rf then return nil, "no file" end
+        rf:setvbuf("no")
+    end
+    rf:seek("set", 0)
+    local d = rf:read(256)
     if not d or #d < 256 then return nil, "short" end
     local magic, ver, seq, flags = string.unpack("<I4I4I4I4", d, 1)
     local seqEnd = string.unpack("<I4", d, 253)
@@ -60,6 +64,7 @@ local function rad(d) return d * math.pi / 180 end
 -- ---------- per-frame update (game thread) ----------
 local function step()
     if not S.running then return end
+    local t0 = os.clock()
     local st, why = readState()
     local now = os.clock()
     if not st then
@@ -110,9 +115,16 @@ local function step()
     S.cam.CameraComponent.FieldOfView = h
 
     S.frames = (S.frames or 0) + 1
+    local dt = (os.clock() - t0) * 1000
+    S.sumMs = (S.sumMs or 0) + dt
+    if dt > (S.maxMs or 0) then S.maxMs = dt end
+    S.winN = (S.winN or 0) + 1
+    S.winFrame0 = S.winFrame0 or st.frame
     if now - (S.lastLog or 0) > 5 then
-        S.lastLog = now
-        log("flying: cam=(%.0f,%.0f,%.0f) rot=(%.1f,%.1f,%.1f) hfov=%.0f frames=%d", px, py, pz, st.pitch, st.yaw + S.yawOff, st.roll, h, S.frames)
+        log("flying: cam=(%.0f,%.0f,%.0f) rot=(%.1f,%.1f,%.1f) hfov=%.0f frames=%d | step avg %.2f ms max %.2f ms, %.0f steps/s, liftoff %.0f fps",
+            px, py, pz, st.pitch, st.yaw + S.yawOff, st.roll, h, S.frames, S.sumMs / S.winN, S.maxMs, S.winN / math.max(now - (S.lastLog or now - 5), 0.1),
+            (st.frame - S.winFrame0) / math.max(now - (S.lastLog or now - 5), 0.1))
+        S.lastLog, S.sumMs, S.maxMs, S.winN, S.winFrame0 = now, 0, 0, 0, st.frame
         if CFG.hide_hud and S.hud and S.hud:IsValid() and S.hud:GetVisibility() ~= 1 then S.hud:SetVisibility(1) end
     end
 end
@@ -141,6 +153,7 @@ local function stop(reason)
     S.running = false
     log("stopping (%s)", reason or "user")
     try("restore", restore)
+    if rf then rf:close(); rf = nil end
     S.cam, S.ref, S.base, S.hud, S.slm = nil, nil, nil, nil, nil
     S.lockedInput, S.pausedSave, S.damagePrev, S.hudPrev = nil, nil, nil, nil
     log("stopped; view, input, HUD, autosave and damage flag restored")
