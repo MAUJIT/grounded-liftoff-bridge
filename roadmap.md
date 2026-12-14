@@ -2,17 +2,36 @@
 
 Plan for the Grounded x Liftoff FPV bridge. Status as of 2026-12-13. Findings and hook points are in
 `docs/re-notes.md`; the wire format is in `docs/protocol.md`. Each step ends in something Mason can fly or judge.
+New here? Read `README.md`, then `SETUP.md`. Contributors work in a fork (see `CONTRIBUTING.md`).
+
+## Pick up here: Run 7 is built but NOT tested
+
+Everything below marked "built, untested" came from the unattended Run 7 session and has not been flown. When work
+resumes, do this in order:
+
+1. **Confirm Grounded starts.** It crashed on launch (manual and Steam) about a second after UE4SS started the mods, on four
+   launches in a row, right after Run 7. Two load-time hazards in `BridgeMod` were moved (creature hook now lazy, status loop no
+   longer calls `FindFirstOf`). Fix is **unconfirmed**. If it still crashes: set `BridgeMod : 0` and `CollisionProbe : 0` in
+   `ue4ss\Mods\mods.txt` and bisect. Minidumps are in `%LOCALAPPDATA%\Maine\Saved\Logs\unreal-*.dmp`.
+2. **Fly the Run 7 checklist** in `docs/test-run7.md`: frame rate, reset fade and spawn guard, random hitches, 60 m barrier,
+   bug collision, OSD overlay, launcher.
+3. Copy `UE4SS.log` and `BepInEx\LogOutput.log` to `work/dumps/`, fix what broke, update the "built, untested" labels.
+4. Then the next build work: auto-enter Free Flight from the launcher/plugin (step 3), auto-load a Grounded save, foliage and
+   overhang detail (step 4), lens (step 7).
 
 ## Where we are
 
 | Done | What |
 |---|---|
 | Phase 1 | Research spike: both games decompiled/dumped, hook points and risks recorded |
-| Phase 2 | Ghost flight over shared memory: Liftoff plugin publishes the camera pose, a Grounded UE4SS Lua mod flies a camera through the yard (F8 start/stop, F9 re-zero, F10 restore). Axes and feel correct; restore of view, input, HUD, autosave and damage flag works |
+| Phase 2 | Ghost flight over a shared file: Liftoff plugin publishes the camera pose, a Grounded UE4SS Lua mod flies a camera through the yard (F8 start/stop, F9 re-zero, F10 restore). Axes and feel correct; restore of view, input, HUD, autosave and damage flag works. **Flown and confirmed.** |
+| Runs 4 to 6 | Blank Liftoff world, Grounded terrain traced into a height grid and streamed as collision tiles, spawn lift. **Flown and confirmed**: drone crashes into hills, flies into caves, hits small objects |
+| Run 7 | Frame-rate fixes, reset fade, spawn guard, barrier, creature capsules, OSD capture, launcher. **Built, untested** |
+| Packaging v0 | README, SETUP, CONTRIBUTING, `tools/deploy.ps1` so a second person can build and run it. Fork-based workflow. Never run on a second PC yet |
 
-Known issues carried forward: Grounded stutters while the bridge runs (cause unknown, instrumented, see step 1); flying
-out of Liftoff's map kills the drone; Liftoff's own map and buildings collide with the drone; starting both games by hand
-is slow.
+Known issues carried forward: frame rate while flying (fix built, untested); random hitches and falling through the map after
+resets (fix built, untested); starting both games by hand is slow (launcher built, untested); Grounded start-up crash (fix
+unconfirmed).
 
 ## Step 1: Find and fix the stutter (mostly done)
 
@@ -143,11 +162,14 @@ capsule colliders. Toggle: `BUGS.enabled`. Far creatures (LOD proxy actors) are 
 - Recovery when either game dies or a hook faults: camera, input and character come back, mod turns off for the
   session. Logging on both sides to files Mason can attach.
 
-## Step 10: Package for a friend
+## Step 10: Package for a friend (v0 done, untested on a second PC)
 
-- Install steps, a README, pinned game versions (Grounded build `18247588`, Liftoff Unity 2022.3.62), and refusal to run
-  on unknown versions. No game files, dumps or decompiled code in the repo. Pick the licence deliberately (GPL-3.0 if
-  any code is reused from the GTA mod).
+Done: `README.md` (status, requirements, quick start, troubleshooting), `SETUP.md` (loaders, build, install, undo),
+`CONTRIBUTING.md` (fork workflow, rules), `tools/deploy.ps1` (build plus install into game folders and `mods.txt`), GPL-3.0
+licence, no game files in the repo.
+Still to do: a friend runs `SETUP.md` from scratch and we fix what is unclear; refusal to run on unknown game builds in the
+mods themselves (the launcher only warns); a release zip with the built plugin and launcher so non-developers need no SDK; pick
+up GPL-3.0 obligations if any code from the GTA mod is reused.
 
 ## Later
 

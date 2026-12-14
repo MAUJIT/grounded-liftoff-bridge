@@ -4,6 +4,8 @@ FPV drone mod for Grounded (1): Liftoff runs in the background as the physics en
 
 ## Machine
 
+These paths and rules are Mason's. If you are another contributor, put your own in `CLAUDE.local.md` (git-ignored); see CONTRIBUTING.md. Setup for a fresh PC is in SETUP.md.
+
 - Grounded: `D:\SteamLibrary\steamapps\common\Grounded` (UE 4.27, `Maine\Binaries\Win64\Maine-Win64-Shipping.exe`)
 - Liftoff: `D:\SteamLibrary\steamapps\common\Liftoff` (Unity, **Mono**: `Liftoff_Data\Managed\Assembly-CSharp.dll`, so BepInEx 5)
 - Never move, copy or modify the game installs except to install UE4SS / BepInEx, and only after Mason says yes.
