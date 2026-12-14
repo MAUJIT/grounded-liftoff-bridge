@@ -41,7 +41,7 @@ Full steps with explanations are in [SETUP.md](SETUP.md). The short version:
    ```powershell
    powershell -ExecutionPolicy Bypass -File tools\deploy.ps1 -Install
    ```
-4. Start Liftoff (offline), open Free Flight on any map and fly a drone. Start Grounded (offline), load a single-player save and stand somewhere open.
+4. If you have no Grounded save yet, create one with UE4SS switched off first (SETUP.md step 6). Start Liftoff (offline), open Free Flight on any map and fly a drone. Start Grounded (offline), load a single-player save and stand somewhere open.
 5. In Grounded press **F8**. You are now flying the Liftoff drone from inside the game.
 
 Or, once the Run 7 work is tested, run `work\launcher-build\GroundedLiftoffLauncher.exe` and press Launch session. It starts Liftoff, waits for it, starts Grounded and sends the start command. It does not yet pick Free Flight or a Grounded save for you.
@@ -92,6 +92,7 @@ No game files, dumps or decompiled code are in this repository and none should b
 ## Troubleshooting
 
 - **Grounded crashes on start.** Open `Maine\Binaries\Win64\ue4ss\Mods\mods.txt`, set `BridgeMod : 0` and `CollisionProbe : 0`, start Grounded. If it boots, the crash is in this mod: please send `ue4ss\UE4SS.log`. If it still crashes, UE4SS itself or the game build is the cause. To remove UE4SS completely, delete `dwmapi.dll` and the `ue4ss` folder next to the Grounded exe.
+- **A brand-new Grounded save starts in a free camera** (no character). Create the save with UE4SS off: rename `dwmapi.dll` to `dwmapi.dll.off` (or run `tools\ue4ss-toggle.ps1 -Off`), start a new world, get control of the character, save and quit, then rename it back (`-On`) and load the save. Existing saves are fine. Details in SETUP.md step 6.
 - **Build error about locked files.** A game or the launcher is still running. Close it. The plugin DLL is locked while Liftoff is open.
 - **Pressing F8 does nothing.** Liftoff must already be running with a drone flying in Free Flight. Check `%LOCALAPPDATA%\grounded-liftoff-bridge\state.bin` is being updated.
 - **Stick input dead in Liftoff.** Liftoff ignores input when unfocused; the plugin patches that while the bridge is active. Check `BepInEx\LogOutput.log` in the Liftoff folder for plugin errors.

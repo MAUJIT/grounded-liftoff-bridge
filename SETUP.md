@@ -55,7 +55,19 @@ Back up first if you care about your saves (the mod never writes them, but backu
 - Grounded settings: `%LOCALAPPDATA%\Maine\Saved\Config`
 - Liftoff settings: `%USERPROFILE%\AppData\LocalLow\LuGus Studios\Liftoff`
 
-## 6. Fly
+## 6. Create your Grounded save first (UE4SS off)
+
+**Do this before you ever fly, if you do not already have a Grounded save you can load.** With UE4SS loaded, a brand-new world can start in a free camera and never give you the character (seen on two PCs; cause unknown). The fix is to create the save with UE4SS off, then turn it back on:
+
+1. Close Grounded. Turn UE4SS off by renaming `dwmapi.dll` to `dwmapi.dll.off` in `Grounded\Maine\Binaries\Win64`, or run:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools\ue4ss-toggle.ps1 -Off
+   ```
+2. Start Grounded **offline**, create a new single-player world, play past the intro until you control your character, then save and quit to the menu and close the game.
+3. Turn UE4SS back on (rename the file back, or `tools\ue4ss-toggle.ps1 -On`).
+4. Start Grounded again and **load** that save. It plays normally with UE4SS on. Existing saves never needed this.
+
+## 7. Fly
 
 Play both games **offline**. The plugin patches Liftoff's physics input in memory, so keep it away from multiplayer and leaderboards.
 
@@ -67,7 +79,7 @@ Or use the launcher: `work\launcher-build\GroundedLiftoffLauncher.exe`. Set your
 
 Test checklist and what to report: `docs/test-run7.md`.
 
-## 7. Optional: local model for reading dumps (developers)
+## 8. Optional: local model for reading dumps (developers)
 
 Reverse engineering this project produced huge dumps. `tools/ask_local.py` hands bulk reading to a model served by LM Studio at `http://localhost:1234/v1` so it does not eat an AI assistant's context. You do not need this to run the mod.
 
