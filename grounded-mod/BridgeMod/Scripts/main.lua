@@ -326,7 +326,7 @@ end
 -- Crash guard. A native crash inside UE4SS cannot be caught by pcall, so every risky first-time call is wrapped in a marker
 -- file. If Grounded dies inside a stage, the marker survives and the next run skips that stage (and says so in the log).
 -- Delete %LOCALAPPDATA%/grounded-liftoff-bridge/guard_*.txt to retry; bumping GUARD_VER also clears old markers.
-local GUARD_VER = "2"
+local GUARD_VER = "3"
 local function guardPath(n) return DIR .. "guard_" .. n .. ".txt" end
 local function stageBegin(n)
     S.stageOk, S.stageBad = S.stageOk or {}, S.stageBad or {}
@@ -367,27 +367,19 @@ local function barrierShape(world, cls, mesh)
     stageEnd("mesh", ok2, e2)
     if not ok2 then pcall(function() a:K2_DestroyActor() end) return nil end
     if stageBegin("shadow") then local ok3, e3 = pcall(function() c:SetCastShadow(false) end); stageEnd("shadow", ok3, e3) end
-    if S.barMat and S.barMat:IsValid() then
-        if stageBegin("matshare") then local ok4, e4 = pcall(function() c:SetMaterial(0, S.barMat) end); stageEnd("matshare", ok4, e4) end
-    else
-        if stageBegin("emissive") then
-            local ok5, e5 = pcall(function()
-                local base = StaticFindObject("/Engine/EngineMaterials/EmissiveMeshMaterial.EmissiveMeshMaterial")
-                if base and base:IsValid() then c:SetMaterial(0, base) else error("EmissiveMeshMaterial not loaded") end
-            end)
-            stageEnd("emissive", ok5, e5)
-        end
-        if stageBegin("material") then
-            local ok6, e6 = pcall(function()
-                local parent = c:GetMaterial(0)
-                if not (parent and parent:IsValid()) then error("no parent material on the mesh") end
-                local mid = c:CreateDynamicMaterialInstance(0, parent, "BridgeBarrier")
-                if not (mid and mid:IsValid()) then error("no dynamic material returned") end
-                for _, n in ipairs({ "Color", "BaseColor", "EmissiveColor" }) do pcall(function() mid:SetVectorParameterValue(n, BAR_COLOR) end) end
-                S.barMat = mid
-            end)
-            stageEnd("material", ok6, e6)
-        end
+    if stageBegin("emissive") then
+        local ok5, e5 = pcall(function()
+            local base = StaticFindObject("/Engine/EngineMaterials/EmissiveMeshMaterial.EmissiveMeshMaterial")
+            if base and base:IsValid() then c:SetMaterial(0, base) else error("EmissiveMeshMaterial not loaded") end
+        end)
+        stageEnd("emissive", ok5, e5)
+    end
+    -- colour without handling a dynamic-material object (CreateDynamicMaterialInstance crashed UE4SS)
+    if stageBegin("color") then
+        local ok6, e6 = pcall(function()
+            c:SetVectorParameterValueOnMaterials("Color", { X = BAR_COLOR.R, Y = BAR_COLOR.G, Z = BAR_COLOR.B })
+        end)
+        stageEnd("color", ok6, e6)
     end
     return a
 end
