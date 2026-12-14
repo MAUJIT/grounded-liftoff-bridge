@@ -320,3 +320,7 @@ UE4SS.log ends right after the mod loads). The only change since the last good l
 `ExecuteInGameThread` during engine startup. Both moved: creature hook is registered on first FPV start, status uses the controller seen by
 the existing PlayerController hook. Unconfirmed until the next launch. Fallback if it still crashes: set `BridgeMod : 0` in `ue4ss\Mods\mods.txt`
 and bisect (the Lua file is in git history).
+
+### Map-sized barrier (2026-12-13, untested)
+
+Boundary now follows Grounded's world-map rectangle: `UMapComponent` floats `WorldMapXMin/XMax/YMin/YMax` (Maine.hpp, offsets 0x110..0x11C; also `ABuilderPawn.XWorldBounds/YWorldBounds`). Lua validates that the start lies inside (cm, or metres x100), converts the corners to the Liftoff frame and writes `bounds.txt` (`BND1` + 4 x/y pairs); plugin `BoundsUpdate` rebuilds the wall as 4 boxes (4 m thick, outside the line) plus a ceiling. Visible side: posts every >=40 m (cap 160), 180 m tall; grid is a pool of ~31 cylinder StaticMeshActors repositioned per 0.2 s tick, shown only within 40 m of the nearest edge, thickness scales with proximity.

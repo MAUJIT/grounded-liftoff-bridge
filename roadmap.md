@@ -100,7 +100,9 @@ A small Windows app (.NET, one window plus tray icon) so a test or a flight sess
   is needed.
 - Done when: the drone can land on a leaf, clip a blade of grass and crash into a rock, with frame rate holding.
 
-## Step 5: Visible barrier and yard edge (v0 built, untested)
+## Step 5: Visible barrier and yard edge (v1 built, untested)
+
+v1 (2026-12-13): the wall is now the whole map: Lua reads `MapComponent.WorldMapXMin/XMax/YMin/YMax` (falls back to a 150 m square), insets it 6 m, writes the 4 corners to `bounds.txt`; the plugin builds a matching polygon wall. Posts are ~180 m tall (up to 160 along the edge, blue emissive if `EmissiveMeshMaterial` is available); a blue crosshatch grid of line actors fades in on the nearest wall inside 40 m. Unverified: that the map rectangle is in UE cm and matches the playable area, the blue colour parameter, frame cost of the grid. Tuning is in the `BAR` table.
 
 Built: 48 tall posts in Grounded at 60 Liftoff-metres around the start (engine cylinder mesh, default material) and a matching
 invisible ring wall plus ceiling in Liftoff. Toggle: `BAR.enabled` in `BridgeMod/main.lua`. Radius lives in two places (`BAR.radius_m`, `BuildWall(.., 60f ..)`).

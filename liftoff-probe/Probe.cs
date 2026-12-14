@@ -57,6 +57,7 @@ namespace BridgeProbe
             var oc = ground.AddComponent<DroneObjectCollider>(); oc.collisionMaterial = mat;
             if (mat && mat.physicsMaterial) box.material = mat.physicsMaterial;
             tileMat = mat;
+            wallY = groundY; wallMat = mat;
             BuildWall(new Vector3(rb.position.x, groundY, rb.position.z), 60f, 48, mat);
             Logger.LogInfo($"blank world: disabled {n} colliders, ground plane at y={groundY:F2} material={(mat ? mat.name : "none")}");
         }
@@ -298,9 +299,67 @@ namespace BridgeProbe
             var oc2 = ceil.AddComponent<DroneObjectCollider>(); oc2.collisionMaterial = mat;
         }
 
+        // ---- map-sized boundary: the Lua mod writes the four corners (Liftoff frame, UE axes, metres) to bounds.txt ----
+        static readonly string BoundsPath = System.IO.Path.Combine(Shm.Dir, "bounds.txt");
+        float wallY; DroneCollisionMaterial wallMat; string lastBounds; float nextBounds;
+        void BoundsUpdate()
+        {
+            if (Time.unscaledTime < nextBounds || !ground) return;
+            nextBounds = Time.unscaledTime + 0.5f;
+            string txt;
+            try
+            {
+                if (!System.IO.File.Exists(BoundsPath)) return;
+                if ((DateTime.UtcNow - System.IO.File.GetLastWriteTimeUtc(BoundsPath)).TotalSeconds > 60 && lastBounds == null) return; // stale file from an earlier session
+                using (var f = new System.IO.FileStream(BoundsPath, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite))
+                using (var r = new System.IO.StreamReader(f)) txt = r.ReadToEnd();
+            }
+            catch { return; }
+            if (txt == lastBounds) return;
+            var parts = txt.Split(new[] { ' ', (char)10, (char)13 }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length != 9 || parts[0] != "BND1") return;
+            var c = new Vector3[4];
+            for (int i = 0; i < 4; i++)
+            {
+                float lx, ly;
+                if (!float.TryParse(parts[1 + i * 2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out lx)) return;
+                if (!float.TryParse(parts[2 + i * 2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out ly)) return;
+                c[i] = new Vector3(ly, wallY, lx);   // Liftoff frame (UE x, y) -> Unity (x = y, z = x)
+            }
+            lastBounds = txt;
+            BuildWallPoly(c, wallMat);
+        }
+
+        void BuildWallPoly(Vector3[] c, DroneCollisionMaterial mat)
+        {
+            if (wall) UnityEngine.Object.Destroy(wall);
+            wall = new GameObject("BridgeWall");
+            var centre = (c[0] + c[1] + c[2] + c[3]) * 0.25f;
+            wall.transform.position = centre;
+            float maxR = 0f;
+            for (int i = 0; i < 4; i++)
+            {
+                var a = c[i] - centre; var b = c[(i + 1) % 4] - centre;
+                maxR = Mathf.Max(maxR, new Vector2(a.x, a.z).magnitude);
+                var mid = (a + b) * 0.5f;
+                var edge = b - a; float len = edge.magnitude;
+                var outward = new Vector3(mid.x, 0f, mid.z).normalized;
+                var seg = new GameObject("seg" + i); seg.transform.SetParent(wall.transform, false);
+                seg.transform.localPosition = mid + outward * 2f + Vector3.up * 40f;     // 4 m thick, inner face on the line
+                seg.transform.rotation = Quaternion.LookRotation(outward, Vector3.up);
+                var bc = seg.AddComponent<BoxCollider>(); bc.size = new Vector3(len + 8f, 400f, 4f);
+                var oc = seg.AddComponent<DroneObjectCollider>(); oc.collisionMaterial = mat;
+            }
+            var ceil = new GameObject("ceil"); ceil.transform.SetParent(wall.transform, false); ceil.transform.localPosition = Vector3.up * 130f;
+            var cb = ceil.AddComponent<BoxCollider>(); cb.size = new Vector3(maxR * 2.2f, 2f, maxR * 2.2f);
+            var oc2 = ceil.AddComponent<DroneObjectCollider>(); oc2.collisionMaterial = mat;
+            Logger.LogInfo($"boundary: map-sized wall built, centre ({centre.x:F0},{centre.z:F0}) radius {maxR:F0} m");
+        }
+
         void ExitBlank()
         {
             if (wall) UnityEngine.Object.Destroy(wall);
+            lastBounds = null;
             ClearBugs();
             foreach (var t in tiles.Values) { if (t.go) UnityEngine.Object.Destroy(t.go); if (t.mesh) UnityEngine.Object.Destroy(t.mesh); }
             tiles.Clear(); lastTerrSeq = 0; floorLowered = false; spawnFixed = false;
@@ -409,6 +468,7 @@ namespace BridgeProbe
             if (BridgeOn) { try { OsdUpdate(); } catch (Exception e) { Logger.LogError("osd: " + e.Message); } }
             if (BridgeOn && ground) { try { BugsUpdate(); } catch (Exception e) { Logger.LogError("bugs: " + e.Message); } }
             if (BridgeOn) { try { TerrainUpdate(); } catch (Exception e) { Logger.LogError("terrain: " + e); } }
+            if (BridgeOn) { try { BoundsUpdate(); } catch (Exception e) { Logger.LogError("bounds: " + e); } }
             if (Time.unscaledTime < nextTick) return;
             nextTick = Time.unscaledTime + (BridgeOn ? 2f : 10f);
             try { Tick(); } catch (Exception e) { Logger.LogError("tick: " + e.Message); }

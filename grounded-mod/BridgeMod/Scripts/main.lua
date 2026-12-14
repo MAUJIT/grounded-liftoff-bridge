@@ -239,50 +239,265 @@ local function bugsStep(st, k, ca, sa)
 end
 
 
--- ---------- visible barrier: a ring of tall posts at the edge of the flyable area (the plugin builds the matching wall) ----------
-local BAR = { enabled = true, radius_m = 60, posts = 48, height_cm = 3000, thickness = 0.35 }
-local function barrierSpawn(k, ca, sa)
-    if not BAR.enabled then return end
-    S.posts = {}
+-- ---------- visible barrier ----------
+-- The flyable area is the whole map (Grounded's own world-map rectangle, shrunk by inset_m). Tall blue posts mark the
+-- edge; a blue crosshatch grid is drawn on the nearest wall only when the drone is within show_dist_m of it.
+-- The plugin builds the matching invisible wall from bounds.txt (same corners, Liftoff frame).
+local BAR = {
+    enabled = true,
+    inset_m = 6,              -- keep the wall this far inside the map rectangle (Liftoff metres)
+    fallback_half_m = 150,    -- half-size of a square around the start if the map rectangle cannot be read
+    post_spacing_m = 40, max_posts = 160,
+    post_up_cm = 18000, post_down_cm = 3000, post_thick = 0.8,
+    show_dist_m = 40,         -- the grid fades in inside this distance from the wall
+    grid_step_m = 5, grid_half_w_m = 30, grid_zlo = -10, grid_zhi = 70,
+    tick = 0.2,
+}
+local BOUNDS_PATH = (os.getenv("LOCALAPPDATA") or ".") .. "/grounded-liftoff-bridge/bounds.txt"
+local BAR_COLOR = { R = 0.05, G = 0.45, B = 4.0, A = 1.0 }
+
+local function toUE(lx, ly, k, ca, sa)
+    local rx, ry = lx - S.ref.x, ly - S.ref.y
+    return S.base.x + (rx * ca - ry * sa) * k, S.base.y + (rx * sa + ry * ca) * k
+end
+
+-- Grounded's world-map rectangle (UE cm), validated against the start position. Read once per FPV session.
+local function readMapRect()
+    local ok, mc = pcall(FindFirstOf, "MapComponent")
+    if not (ok and mc and mc:IsValid()) then log("barrier: no MapComponent, using a %d m square", BAR.fallback_half_m) return nil end
+    local ok2, x0, x1, y0, y1 = pcall(function() return mc.WorldMapXMin, mc.WorldMapXMax, mc.WorldMapYMin, mc.WorldMapYMax end)
+    if not ok2 then log("barrier: map bounds unreadable, using a %d m square", BAR.fallback_half_m) return nil end
+    x0, x1, y0, y1 = tonumber(x0), tonumber(x1), tonumber(y0), tonumber(y1)
+    log("barrier: MapComponent bounds X %s..%s Y %s..%s (raw)", tostring(x0), tostring(x1), tostring(y0), tostring(y1))
+    if not (x0 and x1 and y0 and y1) then return nil end
+    for _, mul in ipairs({ 1, 100 }) do   -- raw values are UE cm; accept metres too
+        local r = { x0 = math.min(x0, x1) * mul, x1 = math.max(x0, x1) * mul, y0 = math.min(y0, y1) * mul, y1 = math.max(y0, y1) * mul }
+        if r.x1 - r.x0 > 20000 and r.y1 - r.y0 > 20000
+           and S.base.x > r.x0 and S.base.x < r.x1 and S.base.y > r.y0 and S.base.y < r.y1 then
+            log("barrier: map rectangle %.0f x %.0f m (UE cm x%d), start inside", (r.x1 - r.x0) / 100, (r.y1 - r.y0) / 100, mul)
+            return r
+        end
+    end
+    log("barrier: map bounds do not contain the start, using a %d m square", BAR.fallback_half_m)
+    return nil
+end
+
+-- Wall polygon in the Liftoff frame (metres, UE axes). Recomputed whenever the reference changes (F9).
+local function barrierPoly(k, ca, sa)
+    local corners
+    if S.mapRect then
+        local ins = BAR.inset_m * k
+        local r = S.mapRect
+        corners = { { r.x0 + ins, r.y0 + ins }, { r.x1 - ins, r.y0 + ins }, { r.x1 - ins, r.y1 - ins }, { r.x0 + ins, r.y1 - ins } }
+    else
+        local h = BAR.fallback_half_m * k
+        local bx, by = S.base.x, S.base.y
+        corners = { { bx - h, by - h }, { bx + h, by - h }, { bx + h, by + h }, { bx - h, by + h } }
+    end
+    local P = {}
+    for i, c in ipairs(corners) do
+        local dx, dy = (c[1] - S.base.x) / k, (c[2] - S.base.y) / k
+        P[i] = { x = S.ref.x + dx * ca + dy * sa, y = S.ref.y - dx * sa + dy * ca }
+    end
+    local cx, cy = 0, 0
+    for _, p in ipairs(P) do cx = cx + p.x / 4; cy = cy + p.y / 4 end
+    local edges, perim = {}, 0
+    for i = 1, 4 do
+        local a, b = P[i], P[i % 4 + 1]
+        local dx, dy = b.x - a.x, b.y - a.y
+        local L = math.sqrt(dx * dx + dy * dy)
+        local ux, uy = dx / L, dy / L
+        local nx, ny = -uy, ux
+        if (cx - a.x) * nx + (cy - a.y) * ny < 0 then nx, ny = -nx, -ny end   -- inward
+        edges[i] = { i = i, ax = a.x, ay = a.y, ux = ux, uy = uy, nx = nx, ny = ny, L = L }
+        perim = perim + L
+    end
+    return { P = P, edges = edges, perim = perim }
+end
+
+local function writeBounds(poly)
+    local f = io.open(BOUNDS_PATH, "wb")
+    if not f then return end
+    local t = { "BND1" }
+    for _, p in ipairs(poly.P) do t[#t + 1] = string.format("%.3f %.3f", p.x, p.y) end
+    f:write(table.concat(t, " ")); f:close()
+end
+
+local function barrierShape(world, cls, mesh)
+    local a = world:SpawnActor(cls, { X = S.base.x, Y = S.base.y, Z = S.base.z }, { Pitch = 0, Yaw = 0, Roll = 0 })
+    if not (a and a:IsValid()) then return nil end
+    pcall(function()
+        local c = a.StaticMeshComponent
+        c:SetMobility(2)
+        c:SetStaticMesh(mesh)
+        c:SetCollisionEnabled(0)
+        pcall(function() c:SetCastShadow(false) end)
+        if S.barMat and S.barMat:IsValid() then
+            c:SetMaterial(0, S.barMat)
+        else
+            local ok, mid = pcall(function()
+                local base = StaticFindObject("/Engine/EngineMaterials/EmissiveMeshMaterial.EmissiveMeshMaterial")
+                if base and base:IsValid() then c:SetMaterial(0, base) end
+                return c:CreateDynamicMaterialInstance(0, nil, "BridgeBarrier")
+            end)
+            if ok and mid and mid:IsValid() then
+                for _, n in ipairs({ "Color", "BaseColor", "EmissiveColor" }) do pcall(function() mid:SetVectorParameterValue(n, BAR_COLOR) end) end
+                S.barMat = mid
+            else log("barrier: no dynamic material, shapes keep the default look") end
+        end
+    end)
+    return a
+end
+
+local function barrierMesh()
     local mesh = StaticFindObject("/Engine/BasicShapes/Cylinder.Cylinder")
     if not (mesh and mesh:IsValid()) then
         local ok, m = pcall(function() return LoadAsset and LoadAsset("/Engine/BasicShapes/Cylinder.Cylinder") end)
         mesh = ok and m or nil
     end
-    if not (mesh and mesh:IsValid()) then log("barrier: cylinder mesh not found, no visible barrier") return end
-    local world = UEH.GetWorld()
-    local cls = StaticFindObject("/Script/Engine.StaticMeshActor")
-    for i = 1, BAR.posts do
-        local a = world:SpawnActor(cls, { X = S.base.x, Y = S.base.y, Z = S.base.z }, { Pitch = 0, Yaw = 0, Roll = 0 })
-        if a and a:IsValid() then
-            pcall(function()
-                local c = a.StaticMeshComponent
-                c:SetMobility(2)
-                c:SetStaticMesh(mesh)
-                c:SetCollisionEnabled(0)
-                a:SetActorScale3D({ X = BAR.thickness, Y = BAR.thickness, Z = BAR.height_cm / 100 })
-            end)
-            S.posts[#S.posts + 1] = a
-        end
-    end
-    log("barrier: %d posts spawned", #S.posts)
+    if mesh and mesh:IsValid() then return mesh end
+    log("barrier: cylinder mesh not found, no visible barrier")
+    return nil
 end
-local function barrierPlace(k, ca, sa)
-    if not S.posts or not S.barRef then return end
-    local R = BAR.radius_m
-    for i, a in ipairs(S.posts) do
+
+-- posts along the polygon, spawned a few per tick, re-placed whenever the polygon changes
+local function postsUpdate(k, ca, sa)
+    local poly = S.poly
+    local spacing = math.max(BAR.post_spacing_m, poly.perim / BAR.max_posts)
+    local pts = {}
+    for _, e in ipairs(poly.edges) do
+        local n = math.max(1, math.ceil(e.L / spacing))
+        for j = 0, n - 1 do pts[#pts + 1] = { e.ax + e.ux * (j * e.L / n), e.ay + e.uy * (j * e.L / n) } end
+    end
+    S.posts = S.posts or {}
+    local mesh = S.barMesh or barrierMesh()
+    if not mesh then BAR.enabled = false return end
+    S.barMesh = mesh
+    local world, cls = UEH.GetWorld(), StaticFindObject("/Script/Engine.StaticMeshActor")
+    local spawned = 0
+    for i = #S.posts + 1, #pts do
+        if spawned >= 8 then S.barDirty = true break end   -- finish next tick
+        local a = barrierShape(world, cls, mesh)
+        if a then
+            pcall(function() a:SetActorScale3D({ X = BAR.post_thick, Y = BAR.post_thick, Z = (BAR.post_up_cm + BAR.post_down_cm) / 100 }) end)
+            S.posts[i] = a
+        end
+        spawned = spawned + 1
+    end
+    local zc = S.base.z + (BAR.post_up_cm - BAR.post_down_cm) / 2
+    for i, p in ipairs(pts) do
+        local a = S.posts[i]
         if a and a:IsValid() then
-            local th = (i - 1) / BAR.posts * 2 * math.pi
-            local lx, ly = S.barRef.x - S.ref.x + R * math.cos(th), S.barRef.y - S.ref.y + R * math.sin(th)
-            local ux = S.base.x + (lx * ca - ly * sa) * k
-            local uy = S.base.y + (lx * sa + ly * ca) * k
-            a:K2_SetActorLocation({ X = ux, Y = uy, Z = S.base.z + BAR.height_cm / 2 - 500 }, false, {}, true)
+            local ux, uy = toUE(p[1], p[2], k, ca, sa)
+            a:K2_SetActorLocation({ X = ux, Y = uy, Z = zc }, false, {}, true)
         end
     end
+    for i = #pts + 1, #S.posts do pcall(function() S.posts[i]:K2_DestroyActor() end); S.posts[i] = nil end
+end
+
+local function gridHide()
+    if not S.grid then return end
+    for _, g in ipairs(S.grid) do
+        if not g.hidden then pcall(function() g.a:SetActorHiddenInGame(true) end); g.hidden = true; g.key = nil end
+    end
+end
+
+-- crosshatch on the nearest wall, only when the drone is close to it
+local function gridUpdate(st, k, ca, sa)
+    local best, bd = nil, 1e9
+    for _, e in ipairs(S.poly.edges) do
+        local d = (st.cx - e.ax) * e.nx + (st.cy - e.ay) * e.ny
+        if d < bd then bd, best = d, e end
+    end
+    if not best or bd > BAR.show_dist_m then gridHide() return end
+    local g, W, zlo, zhi = BAR.grid_step_m, BAR.grid_half_w_m, BAR.grid_zlo, BAR.grid_zhi
+    local nV = math.floor(2 * W / g) + 2
+    local nH = math.floor((zhi - zlo) / g) + 1
+    S.grid = S.grid or {}
+    if #S.grid < nV + nH then
+        local mesh = S.barMesh or barrierMesh()
+        if not mesh then return end
+        S.barMesh = mesh
+        local world, cls = UEH.GetWorld(), StaticFindObject("/Script/Engine.StaticMeshActor")
+        local made = 0
+        while #S.grid < nV + nH and made < 8 do
+            local a = barrierShape(world, cls, mesh)
+            if not a then break end
+            pcall(function() a:SetActorHiddenInGame(true) end)
+            S.grid[#S.grid + 1] = { a = a, hidden = true }
+            made = made + 1
+        end
+        if #S.grid < nV + nH then return end
+    end
+    local t = math.max(0, math.min(1, 1 - bd / BAR.show_dist_m))
+    local q = math.floor(t * 6 + 0.5)
+    local w = 0.04 + 0.30 * (q / 6)
+    local s0 = math.max(0, math.min(best.L, (st.cx - best.ax) * best.ux + (st.cy - best.ay) * best.uy))
+    local dxu, dyu = best.ux * ca - best.uy * sa, best.ux * sa + best.uy * ca
+    local yawEdge = math.deg(math.atan(dyu, dxu))
+    local function show(gi, key, x, y, z, rot, sx, sz)
+        local ge = S.grid[gi]
+        if ge.key == key and ge.q == q then return end
+        pcall(function()
+            if ge.hidden then ge.a:SetActorHiddenInGame(false); ge.hidden = false end
+            ge.a:K2_SetActorLocation({ X = x, Y = y, Z = z }, false, {}, true)
+            if rot and ge.edge ~= best.i then ge.a:K2_SetActorRotation(rot, true); ge.edge = best.i end
+            ge.a:SetActorScale3D({ X = sx, Y = sx, Z = sz })
+        end)
+        ge.key, ge.q = key, q
+    end
+    local function hideOne(gi) local ge = S.grid[gi]; if not ge.hidden then pcall(function() ge.a:SetActorHiddenInGame(true) end); ge.hidden = true; ge.key = nil end end
+    -- vertical lines at fixed multiples of the step along the wall
+    local gi = 0
+    local zc = S.base.z + ((zlo + zhi) / 2) * k
+    local vz = (zhi - zlo) * k / 100
+    for n = math.floor((s0 - W) / g), math.ceil((s0 + W) / g) do
+        local s = n * g
+        if s >= 0 and s <= best.L and gi < nV then
+            gi = gi + 1
+            if S.grid[gi].edge ~= nil and S.grid[gi].edge ~= best.i then S.grid[gi].key = nil end
+            local ux, uy = toUE(best.ax + best.ux * s, best.ay + best.uy * s, k, ca, sa)
+            show(gi, best.i * 100000 + n, ux, uy, zc, nil, w, vz)
+            S.grid[gi].edge = best.i
+        end
+    end
+    for i = gi + 1, nV do hideOne(i) end
+    -- horizontal lines at fixed heights, spanning the window around the drone
+    local sa_, sb = math.max(0, s0 - W), math.min(best.L, s0 + W)
+    local len = sb - sa_
+    for m = 0, nH - 1 do
+        local gj = nV + m + 1
+        if len < 1 then hideOne(gj)
+        else
+            local sc = (sa_ + sb) / 2
+            local ux, uy = toUE(best.ax + best.ux * sc, best.ay + best.uy * sc, k, ca, sa)
+            show(gj, best.i * 100000 + math.floor(s0 / 2) * 1000 + m, ux, uy, S.base.z + (zlo + m * g) * k,
+                 { Pitch = 0, Yaw = yawEdge - 90, Roll = 90 }, w, len * k / 100)
+        end
+    end
+end
+
+local function barrierTick(st, k, ca, sa)
+    local now = os.clock()
+    if not S.barDirty and now < (S.barNext or 0) then return end
+    S.barNext = now + BAR.tick
+    if S.barDirty then
+        S.barDirty = false
+        if S.mapRect == nil and not S.mapTried then S.mapTried = true; S.mapRect = readMapRect() or false end
+        if S.mapRect == false then S.mapRect = nil end
+        S.poly = barrierPoly(k, ca, sa)
+        writeBounds(S.poly)
+        postsUpdate(k, ca, sa)
+        S.gridEdgeReset = true
+        if S.grid then for _, ge in ipairs(S.grid) do ge.key = nil; ge.edge = nil end end
+    end
+    if S.poly then gridUpdate(st, k, ca, sa) end
 end
 local function barrierClear()
     if S.posts then for _, a in ipairs(S.posts) do pcall(function() if a:IsValid() then a:K2_DestroyActor() end end) end end
-    S.posts = nil
+    if S.grid then for _, g in ipairs(S.grid) do pcall(function() if g.a:IsValid() then g.a:K2_DestroyActor() end end) end end
+    S.posts, S.grid, S.poly, S.barMat, S.barMesh, S.mapRect, S.mapTried, S.barDirty = nil, nil, nil, nil, nil, nil, nil, nil
+    os.remove(BOUNDS_PATH)
 end
 
 -- ---------- per-frame update (game thread) ----------
@@ -349,10 +564,10 @@ local function step()
     local h = math.deg(2 * math.atan(math.tan(v / 2) * CFG.aspect))
     if h > CFG.max_hfov then h = CFG.max_hfov elseif h < 5 then h = 5 end
     S.cam.CameraComponent.FieldOfView = h
-    if S.needBar then
-        S.needBar = false
-        if not S.posts then S.barRef = { x = S.ref.x, y = S.ref.y }; local okb, eb = pcall(barrierSpawn, k, ca, sa); if not okb then log('barrier error: %s', tostring(eb)) end end
-        pcall(barrierPlace, k, ca, sa)
+    if S.needBar then S.needBar = false; S.barDirty = true end
+    if BAR.enabled then
+        local okb, eb = pcall(barrierTick, st, k, ca, sa)
+        if not okb and not S.barErr then S.barErr = true; log('barrier error: %s', tostring(eb)) end
     end
     local tt0 = os.clock()
     if CFG.terrain then local ok, e = pcall(terrainStep, st, k, ca, sa); if not ok and not S.terrErr then S.terrErr = true; log('terrain error: %s', tostring(e)) end end
