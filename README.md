@@ -15,10 +15,11 @@ Work in progress. Read this before you spend an evening on it.
 | Ghost flight (Liftoff pose drives Grounded's camera, F8/F9/F10) | Works, flown and confirmed |
 | Blank world in Liftoff, Grounded terrain streamed in as collision (hills, caves, small objects) | Works, confirmed |
 | Drone spawn lifted onto the surface | Works, confirmed |
-| Run 7 features: smoother frame rate, reset fade to black, spawn guard, visible 60 m barrier, bug collision, OSD overlay, launcher | **Built, not tested yet** |
-| Grounded start-up crash seen right before Run 7 testing | Fix attempted, **not confirmed** |
+| Map-sized barrier: invisible wall at the map edge, tall posts, grid that fades in near a wall | Works and is stable, not perfect (edge position is rough; posts and grid are grey, colour still crashes UE4SS) |
+| Grounded start-up crash seen right before Run 7 testing | Fixed, confirmed |
+| Rest of Run 7: smoother frame rate, reset fade to black, spawn guard, bug collision, OSD overlay, launcher | **Built, not tested yet** |
 
-Run 7 is where development picks up. The checklist is `docs/test-run7.md` and the full plan is `roadmap.md`. If Grounded crashes on start with the mod installed, set `BridgeMod : 0` in `ue4ss\Mods\mods.txt` and see "Troubleshooting" below.
+Development picks up with the rest of Run 7. The checklist is `docs/test-run7.md` and the full plan is `roadmap.md`. If Grounded crashes on start with the mod installed, set `BridgeMod : 0` in `ue4ss\Mods\mods.txt` and see "Troubleshooting" below. (That crash is fixed; this is still the quickest way to bisect a new one.)
 
 ## What you need
 

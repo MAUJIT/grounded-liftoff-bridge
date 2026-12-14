@@ -9,10 +9,12 @@ New here? Read `README.md`, then `SETUP.md`. Contributors work in a fork (see `C
 Everything below marked "built, untested" came from the unattended Run 7 session and has not been flown. When work
 resumes, do this in order:
 
-1. **Confirm Grounded starts.** It crashed on launch (manual and Steam) about a second after UE4SS started the mods, on four
-   launches in a row, right after Run 7. Two load-time hazards in `BridgeMod` were moved (creature hook now lazy, status loop no
-   longer calls `FindFirstOf`). Fix is **unconfirmed**. If it still crashes: set `BridgeMod : 0` and `CollisionProbe : 0` in
-   `ue4ss\Mods\mods.txt` and bisect. Minidumps are in `%LOCALAPPDATA%\Maine\Saved\Logs\unreal-*.dmp`.
+1. ~~Confirm Grounded starts.~~ **Done, fixed and stable.** The start-up crash went away after moving the creature hook and the
+   status loop's `FindFirstOf` out of mod load. Separate F8 crashes in the new barrier were traced with `tools/minidump_info.py`
+   (null read inside UE4SS.dll) to Lua calls that pass a plain string as an `FName` argument; the barrier now runs through
+   crash-guarded stages. Still open: barrier colour (the `color` stage is tripped on the dev PC; the `FName(...)` retry is untested,
+   delete `%LOCALAPPDATA%\grounded-liftoff-bridge\guard_color.txt` to try) and the wall position (the map rectangle reads as
+   610 x 1638 m, which looks off and probably includes areas that are not flyable).
 2. **Fly the Run 7 checklist** in `docs/test-run7.md`: frame rate, reset fade and spawn guard, random hitches, 60 m barrier,
    bug collision, OSD overlay, launcher.
 3. Copy `UE4SS.log` and `BepInEx\LogOutput.log` to `work/dumps/`, fix what broke, update the "built, untested" labels.
@@ -26,7 +28,7 @@ resumes, do this in order:
 | Phase 1 | Research spike: both games decompiled/dumped, hook points and risks recorded |
 | Phase 2 | Ghost flight over a shared file: Liftoff plugin publishes the camera pose, a Grounded UE4SS Lua mod flies a camera through the yard (F8 start/stop, F9 re-zero, F10 restore). Axes and feel correct; restore of view, input, HUD, autosave and damage flag works. **Flown and confirmed.** |
 | Runs 4 to 6 | Blank Liftoff world, Grounded terrain traced into a height grid and streamed as collision tiles, spawn lift. **Flown and confirmed**: drone crashes into hills, flies into caves, hits small objects |
-| Run 7 | Frame-rate fixes, reset fade, spawn guard, barrier, creature capsules, OSD capture, launcher. **Built, untested** |
+| Run 7 | Frame-rate fixes, reset fade, spawn guard, creature capsules, OSD capture, launcher. **Built, untested.** Startup crash fixed and confirmed; map-sized barrier flown, stable, edges imperfect |
 | Packaging v0 | README, SETUP, CONTRIBUTING, `tools/deploy.ps1` so a second person can build and run it. Fork-based workflow. Never run on a second PC yet |
 
 Known issues carried forward: frame rate while flying (fix built, untested); random hitches and falling through the map after
@@ -100,7 +102,7 @@ A small Windows app (.NET, one window plus tray icon) so a test or a flight sess
   is needed.
 - Done when: the drone can land on a leaf, clip a blade of grass and crash into a rock, with frame rate holding.
 
-## Step 5: Visible barrier and yard edge (v1 built, untested)
+## Step 5: Visible barrier and yard edge (v1 stable, rough)
 
 v1 (2026-12-13): the wall is now the whole map: Lua reads `MapComponent.WorldMapXMin/XMax/YMin/YMax` (falls back to a 150 m square), insets it 6 m, writes the 4 corners to `bounds.txt`; the plugin builds a matching polygon wall. Posts are ~180 m tall (up to 160 along the edge, blue emissive if `EmissiveMeshMaterial` is available); a blue crosshatch grid of line actors fades in on the nearest wall inside 40 m. Unverified: that the map rectangle is in UE cm and matches the playable area, the blue colour parameter, frame cost of the grid. Tuning is in the `BAR` table.
 

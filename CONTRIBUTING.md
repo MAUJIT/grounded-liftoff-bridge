@@ -56,6 +56,7 @@ Owner tip: turn on branch protection for `main` (Settings, Branches) so nothing 
 6. **Pure maths gets a unit test.** `tests/posemath` runs without the games: `dotnet run --project tests/posemath`.
 7. **Check Lua before installing it.** A syntax error in `main.lua` disables the mod silently. At minimum load the game and read `UE4SS.log`.
 8. **Be careful with load-time Lua.** A crash right after "Starting Lua mod" killed Grounded for a whole test session. Do not call `FindFirstOf`, `NotifyOnNewObject` for heavy classes or world lookups at mod load; wait for a world (see how `BridgeMod` waits for the PlayerController).
+9. **UE4SS Lua: never pass a plain string where the function wants an `FName`.** `CreateDynamicMaterialInstance(0, mat, "x")` and `SetVectorParameterValueOnMaterials("Color", v)` both killed Grounded with a null read inside `UE4SS.dll`, and `pcall` cannot catch that. Use `FName("...")`, and wrap first-time risky calls in the guarded-stage helpers in `BridgeMod` (`stageBegin` / `stageEnd`): a marker file survives a crash and that stage is skipped on the next run. `tools/minidump_info.py <dump>` shows where a crash happened (dumps are in `%LOCALAPPDATA%\Maine\Saved\Logs`).
 
 ## Where things are
 
