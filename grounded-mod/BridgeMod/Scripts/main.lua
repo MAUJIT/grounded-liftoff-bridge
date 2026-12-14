@@ -374,10 +374,11 @@ local function barrierShape(world, cls, mesh)
         end)
         stageEnd("emissive", ok5, e5)
     end
-    -- colour without handling a dynamic-material object (CreateDynamicMaterialInstance crashed UE4SS)
+    -- Colour. Both CreateDynamicMaterialInstance and this call crashed UE4SS when given a plain Lua string for the FName
+    -- parameter (same crash site), so this now passes FName(...). The stage is tripped on the dev PC; delete guard_color.txt to retry.
     if stageBegin("color") then
         local ok6, e6 = pcall(function()
-            c:SetVectorParameterValueOnMaterials("Color", { X = BAR_COLOR.R, Y = BAR_COLOR.G, Z = BAR_COLOR.B })
+            c:SetVectorParameterValueOnMaterials(FName("Color"), { X = BAR_COLOR.R, Y = BAR_COLOR.G, Z = BAR_COLOR.B })
         end)
         stageEnd("color", ok6, e6)
     end
