@@ -323,40 +323,93 @@ local function writeBounds(poly)
     f:write(table.concat(t, " ")); f:close()
 end
 
+-- Crash guard. A native crash inside UE4SS cannot be caught by pcall, so every risky first-time call is wrapped in a marker
+-- file. If Grounded dies inside a stage, the marker survives and the next run skips that stage (and says so in the log).
+-- Delete %LOCALAPPDATA%/grounded-liftoff-bridge/guard_*.txt to retry; bumping GUARD_VER also clears old markers.
+local GUARD_VER = "2"
+local function guardPath(n) return DIR .. "guard_" .. n .. ".txt" end
+local function stageBegin(n)
+    S.stageOk, S.stageBad = S.stageOk or {}, S.stageBad or {}
+    if S.stageBad[n] then return false end
+    if S.stageOk[n] then return true end
+    local f = io.open(guardPath(n), "rb")
+    if f then
+        local v = f:read("*a"); f:close()
+        if v == GUARD_VER then
+            S.stageBad[n] = true
+            log("barrier stage '%s' crashed the game last time, skipping it (delete %s to retry)", n, guardPath(n))
+            return false
+        end
+    end
+    f = io.open(guardPath(n), "wb"); if f then f:write(GUARD_VER); f:close() end
+    log("barrier stage '%s': trying", n)
+    return true
+end
+local function stageEnd(n, ok, err)
+    if S.stageOk[n] or S.stageBad[n] then return end
+    os.remove(guardPath(n))
+    if ok then S.stageOk[n] = true; log("barrier stage '%s': ok", n)
+    else S.stageBad[n] = true; log("barrier stage '%s': failed: %s", n, tostring(err)) end
+end
+
 local function barrierShape(world, cls, mesh)
-    local a = world:SpawnActor(cls, { X = S.base.x, Y = S.base.y, Z = S.base.z }, { Pitch = 0, Yaw = 0, Roll = 0 })
-    if not (a and a:IsValid()) then return nil end
-    pcall(function()
-        local c = a.StaticMeshComponent
-        c:SetMobility(2)
-        c:SetStaticMesh(mesh)
-        c:SetCollisionEnabled(0)
-        pcall(function() c:SetCastShadow(false) end)
-        if S.barMat and S.barMat:IsValid() then
-            c:SetMaterial(0, S.barMat)
-        else
-            local ok, mid = pcall(function()
+    if not stageBegin("spawn") then return nil end
+    local ok, a = pcall(function()
+        local x = world:SpawnActor(cls, { X = S.base.x, Y = S.base.y, Z = S.base.z }, { Pitch = 0, Yaw = 0, Roll = 0 })
+        if not (x and x:IsValid()) then error("SpawnActor returned nothing") end
+        return x
+    end)
+    stageEnd("spawn", ok, a)
+    if not ok then return nil end
+    local c = a.StaticMeshComponent
+    if not stageBegin("mesh") then pcall(function() a:K2_DestroyActor() end) return nil end
+    local ok2, e2 = pcall(function() c:SetMobility(2); c:SetStaticMesh(mesh); c:SetCollisionEnabled(0) end)
+    stageEnd("mesh", ok2, e2)
+    if not ok2 then pcall(function() a:K2_DestroyActor() end) return nil end
+    if stageBegin("shadow") then local ok3, e3 = pcall(function() c:SetCastShadow(false) end); stageEnd("shadow", ok3, e3) end
+    if S.barMat and S.barMat:IsValid() then
+        if stageBegin("matshare") then local ok4, e4 = pcall(function() c:SetMaterial(0, S.barMat) end); stageEnd("matshare", ok4, e4) end
+    else
+        if stageBegin("emissive") then
+            local ok5, e5 = pcall(function()
                 local base = StaticFindObject("/Engine/EngineMaterials/EmissiveMeshMaterial.EmissiveMeshMaterial")
-                if base and base:IsValid() then c:SetMaterial(0, base) end
-                return c:CreateDynamicMaterialInstance(0, nil, "BridgeBarrier")
+                if base and base:IsValid() then c:SetMaterial(0, base) else error("EmissiveMeshMaterial not loaded") end
             end)
-            if ok and mid and mid:IsValid() then
+            stageEnd("emissive", ok5, e5)
+        end
+        if stageBegin("material") then
+            local ok6, e6 = pcall(function()
+                local parent = c:GetMaterial(0)
+                if not (parent and parent:IsValid()) then error("no parent material on the mesh") end
+                local mid = c:CreateDynamicMaterialInstance(0, parent, "BridgeBarrier")
+                if not (mid and mid:IsValid()) then error("no dynamic material returned") end
                 for _, n in ipairs({ "Color", "BaseColor", "EmissiveColor" }) do pcall(function() mid:SetVectorParameterValue(n, BAR_COLOR) end) end
                 S.barMat = mid
-            else log("barrier: no dynamic material, shapes keep the default look") end
+            end)
+            stageEnd("material", ok6, e6)
         end
-    end)
+    end
     return a
 end
 
 local function barrierMesh()
-    local mesh = StaticFindObject("/Engine/BasicShapes/Cylinder.Cylinder")
-    if not (mesh and mesh:IsValid()) then
-        local ok, m = pcall(function() return LoadAsset and LoadAsset("/Engine/BasicShapes/Cylinder.Cylinder") end)
-        mesh = ok and m or nil
-    end
-    if mesh and mesh:IsValid() then return mesh end
-    log("barrier: cylinder mesh not found, no visible barrier")
+    if not stageBegin("findmesh") then return nil end
+    local ok, mesh = pcall(function()
+        local m = StaticFindObject("/Engine/BasicShapes/Cylinder.Cylinder")
+        if not (m and m:IsValid()) then m = LoadAsset and LoadAsset("/Engine/BasicShapes/Cylinder.Cylinder") end
+        if m and m:IsValid() then return m end
+        error("cylinder mesh not found")
+    end)
+    stageEnd("findmesh", ok, mesh)
+    return ok and mesh or nil
+end
+
+local function barrierEnv()
+    if S.barWorld and S.barWorld:IsValid() and S.barCls then return S.barWorld, S.barCls end
+    if not stageBegin("world") then return nil end
+    local ok, w, c = pcall(function() return UEH.GetWorld(), StaticFindObject("/Script/Engine.StaticMeshActor") end)
+    stageEnd("world", ok and w and c, w)
+    if ok and w and c then S.barWorld, S.barCls = w, c return w, c end
     return nil
 end
 
@@ -371,15 +424,19 @@ local function postsUpdate(k, ca, sa)
     end
     S.posts = S.posts or {}
     local mesh = S.barMesh or barrierMesh()
-    if not mesh then BAR.enabled = false return end
+    if not mesh then return end
     S.barMesh = mesh
-    local world, cls = UEH.GetWorld(), StaticFindObject("/Script/Engine.StaticMeshActor")
+    local world, cls = barrierEnv()
+    if not world then return end
     local spawned = 0
     for i = #S.posts + 1, #pts do
         if spawned >= 8 then S.barDirty = true break end   -- finish next tick
         local a = barrierShape(world, cls, mesh)
         if a then
-            pcall(function() a:SetActorScale3D({ X = BAR.post_thick, Y = BAR.post_thick, Z = (BAR.post_up_cm + BAR.post_down_cm) / 100 }) end)
+            if stageBegin("scale") then
+                local oks, es = pcall(function() a:SetActorScale3D({ X = BAR.post_thick, Y = BAR.post_thick, Z = (BAR.post_up_cm + BAR.post_down_cm) / 100 }) end)
+                stageEnd("scale", oks, es)
+            end
             S.posts[i] = a
         end
         spawned = spawned + 1
@@ -398,7 +455,7 @@ end
 local function gridHide()
     if not S.grid then return end
     for _, g in ipairs(S.grid) do
-        if not g.hidden then pcall(function() g.a:SetActorHiddenInGame(true) end); g.hidden = true; g.key = nil end
+        if not g.hidden and stageBegin("hidden") then local okh, eh = pcall(function() g.a:SetActorHiddenInGame(true) end); stageEnd("hidden", okh, eh); g.hidden = true; g.key = nil end
     end
 end
 
@@ -418,12 +475,13 @@ local function gridUpdate(st, k, ca, sa)
         local mesh = S.barMesh or barrierMesh()
         if not mesh then return end
         S.barMesh = mesh
-        local world, cls = UEH.GetWorld(), StaticFindObject("/Script/Engine.StaticMeshActor")
+        local world, cls = barrierEnv()
+        if not world then return end
         local made = 0
         while #S.grid < nV + nH and made < 8 do
             local a = barrierShape(world, cls, mesh)
             if not a then break end
-            pcall(function() a:SetActorHiddenInGame(true) end)
+            if stageBegin("hidden") then local okh, eh = pcall(function() a:SetActorHiddenInGame(true) end); stageEnd("hidden", okh, eh) end
             S.grid[#S.grid + 1] = { a = a, hidden = true }
             made = made + 1
         end
@@ -438,15 +496,17 @@ local function gridUpdate(st, k, ca, sa)
     local function show(gi, key, x, y, z, rot, sx, sz)
         local ge = S.grid[gi]
         if ge.key == key and ge.q == q then return end
-        pcall(function()
+        if not (stageBegin("hidden") and stageBegin("scale")) then return end
+        local okg, eg = pcall(function()
             if ge.hidden then ge.a:SetActorHiddenInGame(false); ge.hidden = false end
             ge.a:K2_SetActorLocation({ X = x, Y = y, Z = z }, false, {}, true)
             if rot and ge.edge ~= best.i then ge.a:K2_SetActorRotation(rot, true); ge.edge = best.i end
             ge.a:SetActorScale3D({ X = sx, Y = sx, Z = sz })
         end)
+        stageEnd("hidden", okg, eg); stageEnd("scale", okg, eg)
         ge.key, ge.q = key, q
     end
-    local function hideOne(gi) local ge = S.grid[gi]; if not ge.hidden then pcall(function() ge.a:SetActorHiddenInGame(true) end); ge.hidden = true; ge.key = nil end end
+    local function hideOne(gi) local ge = S.grid[gi]; if not ge.hidden and stageBegin("hidden") then local okh, eh = pcall(function() ge.a:SetActorHiddenInGame(true) end); stageEnd("hidden", okh, eh); ge.hidden = true; ge.key = nil end end
     -- vertical lines at fixed multiples of the step along the wall
     local gi = 0
     local zc = S.base.z + ((zlo + zhi) / 2) * k
@@ -487,7 +547,9 @@ local function barrierTick(st, k, ca, sa)
         if S.mapRect == false then S.mapRect = nil end
         S.poly = barrierPoly(k, ca, sa)
         writeBounds(S.poly)
+        log("barrier: polygon written, placing posts")
         postsUpdate(k, ca, sa)
+        log("barrier: posts placed (%d)", S.posts and #S.posts or 0)
         S.gridEdgeReset = true
         if S.grid then for _, ge in ipairs(S.grid) do ge.key = nil; ge.edge = nil end end
     end
@@ -496,7 +558,7 @@ end
 local function barrierClear()
     if S.posts then for _, a in ipairs(S.posts) do pcall(function() if a:IsValid() then a:K2_DestroyActor() end end) end end
     if S.grid then for _, g in ipairs(S.grid) do pcall(function() if g.a:IsValid() then g.a:K2_DestroyActor() end end) end end
-    S.posts, S.grid, S.poly, S.barMat, S.barMesh, S.mapRect, S.mapTried, S.barDirty = nil, nil, nil, nil, nil, nil, nil, nil
+    S.posts, S.grid, S.poly, S.barMat, S.barMesh, S.mapRect, S.mapTried, S.barDirty, S.barWorld = nil, nil, nil, nil, nil, nil, nil, nil, nil
     os.remove(BOUNDS_PATH)
 end
 
