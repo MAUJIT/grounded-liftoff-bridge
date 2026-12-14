@@ -18,3 +18,9 @@ out/
 .vs/
 .xmake/
 __pycache__/
+
+obj/
+bin/
+
+# Personal assistant overrides
+CLAUDE.local.md

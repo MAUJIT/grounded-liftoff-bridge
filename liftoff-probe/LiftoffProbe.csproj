@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Paths come from the git-ignored local.props at the repo root (copy local.props.example). -->
+  <Import Project="..\local.props" />
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>BridgeProbe</AssemblyName>
+    <RootNamespace>BridgeProbe</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <DebugType>none</DebugType>
+    <OutputPath>$(MSBuildThisFileDirectory)..\work\probe-build\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <UnityDll Include="$(LiftoffManaged)\UnityEngine*.dll" />
+    <Reference Include="@(UnityDll)" Private="false" />
+    <Reference Include="$(LiftoffManaged)\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="$(LiftoffManaged)\Rewired_Core.dll" Private="false" />
+    <Reference Include="$(LiftoffDir)\BepInEx\core\BepInEx.dll" Private="false" />
+    <Reference Include="$(LiftoffDir)\BepInEx\core\0Harmony.dll" Private="false" />
+    <Reference Include="$(LiftoffDir)\BepInEx\core\Mono.Cecil.dll" Private="false" />
+  </ItemGroup>
+</Project>
