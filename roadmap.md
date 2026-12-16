@@ -21,6 +21,43 @@ resumes, do this in order:
 4. Then the next build work: auto-enter Free Flight from the launcher/plugin (step 3), auto-load a Grounded save, foliage and
    overhang detail (step 4), lens (step 7).
 
+### First flights on a second PC (2026-12-14)
+
+Setup from `SETUP.md` works on a second PC. Flown: reset fade works; the map-sized barrier and grid work. Found and changed on
+branch `fix/run7-flight-findings`, **all built, untested**:
+
+- Drone sometimes started below ground after a reset: the spawn guard now holds it until the terrain under it exists and lifts it
+  even if it is already falling.
+- Keyboard and mouse reached Liftoff while typing elsewhere (could open its pause menu): both are now off while Liftoff is not
+  focused. The radio is unaffected.
+- The barrier felt sticky and pulled the nose into the wall: the wall now has no friction.
+- A flying bee had no collision (cause not confirmed): creatures are now picked nearest first, and `UE4SS.log` names the nearest one.
+
+Also seen: one Grounded crash (abort, low memory suspected, not proven) and the drone bouncing on uneven ground at spawn.
+
+Second flight on that branch (with the launcher): pressing F8 while the drone had fallen made that depth the ground level, so
+the reset point ended up over 100 m in the air with the drone resting on the invisible ceiling. Also the spawn guard froze the
+sticks for 5 s when no ground was in range. Changed (built, untested): the drone returns to Liftoff's spawn point when the bridge
+starts, the Lua mod waits 1 s before taking the reference, and the guard lets go after 1.5 s. The launcher overlay once showed a
+full screen of static around the OSD (open).
+
+Third flight: still fell under the map, and the guard felt like a locked throttle. Likely cause: the Lua sampler only traced 45 m
+below the camera and remembered misses, so high flying left holes. Changed (built, untested): deeper traces, misses retried, the
+guard no longer freezes the drone, and a safety floor sits under it whenever no terrain is loaded there.
+
+To do (from flying):
+- Camera view: the mod draws whatever Liftoff's viewpoint shows. Force FPV when the bridge starts, later make the view an option,
+  including line of sight with the Grounded character as the pilot (Liftoff has that mode).
+- Water: touching the pond or any other water should reset the drone, as it does in Liftoff.
+
+Fourth flight: no falling through after several resets. The drone bounced on rough ground and stuck prop-first to steep faces.
+The log showed `material=none`, so every shape had Unity's default friction. Changed (built, untested): low friction on ground,
+none on the boundary, gentler push-out, and the boundary grid now reaches the ceiling.
+
+Fifth flight: collisions felt better. Grounded then crashed (access violation inside `UE4SS.dll`, offset 0x8250f9; cause
+unknown, not a memory shortage). The mod now writes the running step to `%LOCALAPPDATA%\grounded-liftoff-bridge\lastop.txt`, so
+the next crash shows where it was.
+
 ## Where we are
 
 | Done | What |

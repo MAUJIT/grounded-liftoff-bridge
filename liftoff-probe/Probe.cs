@@ -28,7 +28,7 @@ namespace BridgeProbe
         Shm shm;
         Camera flightCam;
         float nextFlag;
-        bool prevIgnore; bool rewiredChanged;
+        bool prevIgnore; bool rewiredChanged, keysBlocked;
         int tickN;
         bool blankDone;
         readonly List<Collider> disabledColliders = new List<Collider>();
@@ -49,13 +49,13 @@ namespace BridgeProbe
                 if (c.gameObject.layer == droneLayer || c.transform.IsChildOf(drone)) continue;
                 c.enabled = false; disabledColliders.Add(c); n++;
             }
-            DroneCollisionMaterial mat = null; floorLowered = false; floorY = groundY - 1f;
+            DroneCollisionMaterial mat = null; netUp = true; floorY = groundY - 1f;
             foreach (var m in Resources.FindObjectsOfTypeAll<DroneCollisionMaterial>()) if (m.name == "TerrainDirtBrown01") { mat = m; break; }
             ground = new GameObject("BridgeGround");
             ground.transform.position = new Vector3(rb.position.x, groundY - 1f, rb.position.z);
             var box = ground.AddComponent<BoxCollider>(); box.size = new Vector3(8000f, 2f, 8000f);
             var oc = ground.AddComponent<DroneObjectCollider>(); oc.collisionMaterial = mat;
-            if (mat && mat.physicsMaterial) box.material = mat.physicsMaterial;
+            box.material = GroundSurface;
             tileMat = mat;
             wallY = groundY; wallMat = mat;
             BuildWall(new Vector3(rb.position.x, groundY, rb.position.z), 60f, 48, mat);
@@ -67,7 +67,7 @@ namespace BridgeProbe
         static readonly string TerrPath = System.IO.Path.Combine(Shm.Dir, "terrain.bin");
         class Tile { public GameObject go; public Mesh mesh; public float[] hs; public int ti, tj; }
         readonly Dictionary<long, Tile> tiles = new Dictionary<long, Tile>();
-        DroneCollisionMaterial tileMat; bool floorLowered; float floorY; uint lastTerrSeq; float nextTerr;
+        DroneCollisionMaterial tileMat; float floorY; uint lastTerrSeq; float nextTerr;
         bool spawnFixed;
         // The flat Liftoff spawn height can sit inside Grounded's real ground. Once tiles exist, lift the drone onto the
         // surface under it (only while it is still at rest), then drop the safety floor.
@@ -86,7 +86,50 @@ namespace BridgeProbe
             }
             spawnFixed = true;
         }
-        void GuardLift() { if (rb) FixSpawn(); }
+        Vector3 homePos; Quaternion homeRot; bool homeKnown;
+        void SaveHome() { if (rb) { homePos = rb.position; homeRot = rb.rotation; homeKnown = true; } }
+        // The Grounded side takes the drone's height at F8 as ground level. Started from a fallen or high drone, the whole
+        // yard (ground, ceiling, walls) ends up shifted, so always start from Liftoff's own spawn point.
+        void GoHome()
+        {
+            if (!rb || !homeKnown) return;
+            rb.position = homePos; rb.rotation = homeRot; rb.transform.SetPositionAndRotation(homePos, homeRot);
+            rb.velocity = Vector3.zero; rb.angularVelocity = Vector3.zero;
+            Logger.LogInfo($"drone returned to the spawn point y={homePos.y:F2}");
+        }
+        bool netUp; float prevDepen;
+        float TileUnder(Vector3 at)
+        {
+            float best = float.NegativeInfinity;
+            foreach (var h in Physics.RaycastAll(at + Vector3.up * 200f, Vector3.down, 600f, ~0, QueryTriggerInteraction.Ignore))
+                if (h.collider && h.collider.name.StartsWith("BridgeTile")) best = Math.Max(best, h.point.y);
+            return best;
+        }
+        // Never let the drone fall out of the world, and never freeze it: while there is no terrain under it (just reset, or
+        // the tiles are not traced yet) a safety floor sits under the drone; once a tile is there the floor moves far away.
+        // Right after a spawn or reset, a drone that is inside the ground is also lifted onto it.
+        void KeepOnGround()
+        {
+            if (!rb || !ground || resetting) return;
+            float best = TileUnder(rb.position);
+            var g = ground.transform.position;
+            if (float.IsNegativeInfinity(best))
+            {
+                if (netUp) return;                                  // already in place, do not let it sink with the drone
+                netUp = true; g.y = Math.Min(floorY, rb.position.y - 1.2f); ground.transform.position = g;
+                Logger.LogInfo($"no terrain under the drone, safety floor at y={g.y + 1f:F2} (drone y={rb.position.y:F2})");
+                return;
+            }
+            if (netUp) { netUp = false; g.y = floorY - 300f; ground.transform.position = g; }
+            if (Time.unscaledTime >= guardUntil) return;
+            if (best > rb.position.y - 0.02f)
+            {
+                var p = rb.position; p.y = best + 0.12f;
+                rb.position = p; rb.transform.position = p; rb.velocity = Vector3.zero; rb.angularVelocity = Vector3.zero;
+                Logger.LogInfo($"spawn guard: ground y={best:F2}, drone lifted to y={p.y:F2}");
+            }
+            spawnFixed = true; guardUntil = 0f;
+        }
         static long TKey(int ti, int tj) => ((long)ti << 32) ^ (uint)tj;
         static int FloorDiv(int a, int b) => (int)Math.Floor((double)a / b);
 
@@ -152,7 +195,7 @@ namespace BridgeProbe
                         t.go = new GameObject($"BridgeTile_{ti}_{tj}");
                         var mc = t.go.AddComponent<MeshCollider>();
                         var oc = t.go.AddComponent<DroneObjectCollider>(); oc.collisionMaterial = tileMat;
-                        if (tileMat && tileMat.physicsMaterial) mc.material = tileMat.physicsMaterial;
+                        mc.material = GroundSurface;
                         tiles[key] = t;
                     }
                     var tris = new int[TS * TS * 6]; int k = 0;
@@ -173,11 +216,6 @@ namespace BridgeProbe
             foreach (var kv in tiles)
                 if (kv.Value.ti < tiMin - 1 || kv.Value.ti > tiMax + 1 || kv.Value.tj < tjMin - 1 || kv.Value.tj > tjMax + 1) drop.Add(kv.Key);
             foreach (var k2 in drop) { UnityEngine.Object.Destroy(tiles[k2].go); UnityEngine.Object.Destroy(tiles[k2].mesh); tiles.Remove(k2); }
-            if (!floorLowered && spawnFixed)
-            {
-                floorLowered = true; ground.transform.position += Vector3.down * 300f;
-                Logger.LogInfo($"terrain tiles live ({tiles.Count}); safety floor lowered");
-            }
             if (built > 0 && (tiles.Count < 6 || Time.frameCount % 10 == 0)) Logger.LogInfo($"terrain: built {built} tiles, {tiles.Count} live");
         }
 
@@ -277,6 +315,13 @@ namespace BridgeProbe
         }
 
         GameObject wall;
+        // Liftoff's blank map does not load its ground material (the log says material=none), so Unity's default friction
+        // applied: it grips the props and turns the drone flat against anything steep. Give our shapes their own surfaces.
+        static PhysicMaterial Surface(float friction) => new PhysicMaterial("BridgeSurface")
+        { dynamicFriction = friction, staticFriction = friction, bounciness = 0f, frictionCombine = PhysicMaterialCombine.Minimum, bounceCombine = PhysicMaterialCombine.Minimum };
+        PhysicMaterial wallSurface, groundSurface;
+        PhysicMaterial WallSurface => wallSurface ? wallSurface : (wallSurface = Surface(0f));
+        PhysicMaterial GroundSurface => groundSurface ? groundSurface : (groundSurface = Surface(0.25f));
         // Invisible boundary: a ring of boxes (radius must match BAR.radius_m in the Lua mod) plus a ceiling. Replaces the
         // map's kill volumes, which are disabled with all other colliders.
         void BuildWall(Vector3 centre, float radius, int segs, DroneCollisionMaterial mat)
@@ -292,11 +337,11 @@ namespace BridgeProbe
                 seg.transform.localPosition = dir * radius + Vector3.up * 40f;
                 seg.transform.rotation = Quaternion.LookRotation(dir, Vector3.up);
                 var bc = seg.AddComponent<BoxCollider>(); bc.size = new Vector3(chord, 400f, 2f);
-                var oc = seg.AddComponent<DroneObjectCollider>(); oc.collisionMaterial = mat;
+                var oc = seg.AddComponent<DroneObjectCollider>(); oc.collisionMaterial = mat; bc.material = WallSurface;
             }
             var ceil = new GameObject("ceil"); ceil.transform.SetParent(wall.transform, false); ceil.transform.localPosition = Vector3.up * 130f;
             var cb = ceil.AddComponent<BoxCollider>(); cb.size = new Vector3(radius * 2.2f, 2f, radius * 2.2f);
-            var oc2 = ceil.AddComponent<DroneObjectCollider>(); oc2.collisionMaterial = mat;
+            var oc2 = ceil.AddComponent<DroneObjectCollider>(); oc2.collisionMaterial = mat; cb.material = WallSurface;
         }
 
         // ---- map-sized boundary: the Lua mod writes the four corners (Liftoff frame, UE axes, metres) to bounds.txt ----
@@ -348,11 +393,11 @@ namespace BridgeProbe
                 seg.transform.localPosition = mid + outward * 2f + Vector3.up * 40f;     // 4 m thick, inner face on the line
                 seg.transform.rotation = Quaternion.LookRotation(outward, Vector3.up);
                 var bc = seg.AddComponent<BoxCollider>(); bc.size = new Vector3(len + 8f, 400f, 4f);
-                var oc = seg.AddComponent<DroneObjectCollider>(); oc.collisionMaterial = mat;
+                var oc = seg.AddComponent<DroneObjectCollider>(); oc.collisionMaterial = mat; bc.material = WallSurface;
             }
             var ceil = new GameObject("ceil"); ceil.transform.SetParent(wall.transform, false); ceil.transform.localPosition = Vector3.up * 130f;
             var cb = ceil.AddComponent<BoxCollider>(); cb.size = new Vector3(maxR * 2.2f, 2f, maxR * 2.2f);
-            var oc2 = ceil.AddComponent<DroneObjectCollider>(); oc2.collisionMaterial = mat;
+            var oc2 = ceil.AddComponent<DroneObjectCollider>(); oc2.collisionMaterial = mat; cb.material = WallSurface;
             Logger.LogInfo($"boundary: map-sized wall built, centre ({centre.x:F0},{centre.z:F0}) radius {maxR:F0} m");
         }
 
@@ -362,7 +407,7 @@ namespace BridgeProbe
             lastBounds = null;
             ClearBugs();
             foreach (var t in tiles.Values) { if (t.go) UnityEngine.Object.Destroy(t.go); if (t.mesh) UnityEngine.Object.Destroy(t.mesh); }
-            tiles.Clear(); lastTerrSeq = 0; floorLowered = false; spawnFixed = false;
+            tiles.Clear(); lastTerrSeq = 0; netUp = false; spawnFixed = false;
             if (!blankDone && disabledColliders.Count == 0) return;
             int n = 0;
             foreach (var c in disabledColliders) if (c) { c.enabled = true; n++; }
@@ -464,7 +509,7 @@ namespace BridgeProbe
                 nextFlag = Time.unscaledTime + 0.25f;
                 try { UpdateActive(); } catch (Exception e) { Logger.LogError("active: " + e.Message); }
             }
-            if (BridgeOn && tiles.Count > 0 && Time.unscaledTime < guardUntil) { try { GuardLift(); } catch (Exception e) { Logger.LogError("guard: " + e.Message); } }
+            if (BridgeOn && ground) { try { KeepOnGround(); } catch (Exception e) { Logger.LogError("guard: " + e.Message); } }
             if (BridgeOn) { try { OsdUpdate(); } catch (Exception e) { Logger.LogError("osd: " + e.Message); } }
             if (BridgeOn && ground) { try { BugsUpdate(); } catch (Exception e) { Logger.LogError("bugs: " + e.Message); } }
             if (BridgeOn) { try { TerrainUpdate(); } catch (Exception e) { Logger.LogError("terrain: " + e); } }
@@ -501,6 +546,8 @@ namespace BridgeProbe
             if (on != BridgeOn)
             {
                 BridgeOn = on; Logger.LogInfo("bridge active=" + on);
+                if (on) { if (rb) { prevDepen = rb.maxDepenetrationVelocity; rb.maxDepenetrationVelocity = 2f; } } else if (rb && prevDepen > 0f) rb.maxDepenetrationVelocity = prevDepen;
+                if (on) { GoHome(); guardUntil = Time.unscaledTime + 5f; }
                 if (!on) { MuteCameras(false); try { ExitBlank(); } catch (Exception e) { Logger.LogError("unblank: " + e); } }
                 try
                 {
@@ -523,6 +570,14 @@ namespace BridgeProbe
                 cfg.ignoreInputWhenAppNotInFocus = prevIgnore; rewiredChanged = false;
                 Logger.LogInfo($"rewired: ignoreInputWhenAppNotInFocus restored to {prevIgnore}");
             }
+            bool block = on && !Application.isFocused;   // real focus: only Liftoff's own assembly is patched
+            if (block != keysBlocked)
+            {
+                keysBlocked = block;
+                Rewired.ReInput.controllers.Keyboard.enabled = !block;
+                Rewired.ReInput.controllers.Mouse.enabled = !block;
+                Logger.LogInfo($"rewired: keyboard and mouse {(block ? "off (Liftoff not focused)" : "on")}");
+            }
         }
 
         float nextFind, nextCam; float guardUntil; bool resetting;
@@ -536,13 +591,13 @@ namespace BridgeProbe
                 fmCached.onPlayerDroneArmed += () => { armed = true; crashed = false; };
                 fmCached.onDroneCrashed += () => { crashed = true; };
                 fmCached.onDroneResetStart += () => { armed = false; crashed = false; resetting = true; };
-                fmCached.onDroneResetDone += () => { resetting = false; guardUntil = Time.unscaledTime + 5f; };
+                fmCached.onDroneResetDone += () => { resetting = false; SaveHome(); guardUntil = Time.unscaledTime + 5f; };
             }
             object drone = fmCached ? fmCached.CurrentDrone : null;
             if (!ReferenceEquals(drone, lastDrone))
             {
                 lastDrone = drone; rb = drone != null ? FindRigidbody(drone) : null; droneCensusDone = BridgeOn; flightCam = null;
-                if (rb) guardUntil = Time.unscaledTime + 5f;
+                homeKnown = false; if (rb) { SaveHome(); guardUntil = Time.unscaledTime + 5f; }
             }
             if (!flightCam && rb && Time.unscaledTime >= nextCam)
             {

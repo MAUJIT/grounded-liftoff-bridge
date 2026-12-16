@@ -121,6 +121,7 @@ local function terrainStep(st, k, ca, sa)
     T.ci, T.cj = math.floor(st.cx / C), math.floor(st.cy / C)
     local wc = S.pc   -- UEH.GetWorldContextObject() searches all objects every call (~30 ms); the controller works as a context
     local done, tried = 0, 0
+    local now0 = os.clock()
     local range = math.floor(N / 2)
     for _, o in ipairs(terrOffsets) do
         local i, j = T.ci + o[1], T.cj + o[2]
@@ -131,13 +132,19 @@ local function terrainStep(st, k, ca, sa)
             local ux = S.base.x + (rx * ca - ry * sa) * k
             local uy = S.base.y + (rx * sa + ry * ca) * k
             local topZ = S.base.z + (st.cz - S.ref.z) * k + 1500
-            local z = traceCell(ux, uy, topZ, topZ - 6000, wc)
+            -- reach well below the takeoff height, or nothing is hit while the drone flies high
+            local z = traceCell(ux, uy, topZ, math.min(topZ - 6000, S.base.z - 5000), wc)
             T.h[key] = z and (S.ref.z + (z - S.base.z) / k) or false
             done = done + 1
             if done >= TERR.per_step or (os.clock() - S.t0) * 1000 > TERR.budget_ms then break end
         end
     end
     -- evict cells far outside the window
+    -- try missed cells again every few seconds instead of remembering a miss for good
+    if now0 - (T.retried or 0) > 3 then
+        T.retried = now0
+        for key, v in pairs(T.h) do if v == false then T.h[key] = nil end end
+    end
     T.evict = (T.evict or 0) + 1
     if T.evict % 40 == 0 then
         for key in pairs(T.h) do
@@ -173,7 +180,7 @@ end
 
 
 -- ---------- creatures: publish nearby capsules so the drone can hit them (bugs.bin, 'BUG1') ----------
-local BUGS = { enabled = true, max = 24, radius_cm = 6000, every = 0.1, budget_ms = 2 }
+local BUGS = { enabled = true, max = 24, radius_cm = 6000, every = 0.1 }
 local BUGS_PATH = (os.getenv("LOCALAPPDATA") or ".") .. "/grounded-liftoff-bridge/bugs.bin"
 local creatures = {}   -- address -> { obj = , r = , hh = }
 local function addCreature(obj)
@@ -200,18 +207,45 @@ local function bugsStep(st, k, ca, sa)
     local t0 = os.clock()
     local px = S.base.x + ((st.cx - S.ref.x) * ca - (st.cy - S.ref.y) * sa) * k
     local py = S.base.y + ((st.cx - S.ref.x) * sa + (st.cy - S.ref.y) * ca) * k
+    local pz = S.base.z + (st.cz - S.ref.z) * k
+    -- once a second, look at every creature and keep the nearest ones; the 2 ms budget used to cut the list off at random
+    if not B.near or now - (B.scanned or 0) > 1 then
+        B.scanned = now
+        local found, dead = {}, {}
+        local r2 = BUGS.radius_cm * BUGS.radius_cm
+        for addr, c in pairs(creatures) do
+            local obj = c.obj
+            if not (obj and obj:IsValid()) then dead[#dead + 1] = addr
+            else
+                pcall(function()
+                    if obj == S.pawn then return end
+                    local l = obj:K2_GetActorLocation()
+                    local dx, dy, dz = l.X - px, l.Y - py, l.Z - pz
+                    local d2 = dx * dx + dy * dy + dz * dz
+                    if d2 <= r2 then found[#found + 1] = { addr = addr, c = c, d2 = d2 } end
+                end)
+            end
+        end
+        for _, a in ipairs(dead) do creatures[a] = nil end
+        table.sort(found, function(x, y) return x.d2 < y.d2 end)
+        while #found > BUGS.max do found[#found] = nil end
+        B.near = found
+        if now - (B.logged or 0) > 5 then
+            B.logged = now
+            local first = found[1]
+            local name = "none"
+            if first then pcall(function() name = first.c.obj:GetClass():GetFName():ToString() end) end
+            log("bugs: %d within %.0f m, nearest %s at %.1f m, scan %.1f ms", #found, BUGS.radius_cm / 100, name,
+                first and math.sqrt(first.d2) / 100 or -1, (os.clock() - t0) * 1000)
+        end
+    end
     local recs, n = {}, 0
-    local dead = {}
-    local r2 = BUGS.radius_cm * BUGS.radius_cm
-    for addr, c in pairs(creatures) do
+    for _, e in ipairs(B.near) do
+        local addr, c = e.addr, e.c
         local obj = c.obj
-        if not (obj and obj:IsValid()) then dead[#dead + 1] = addr
-        else
+        if obj and obj:IsValid() then
             local ok, rec = pcall(function()
-                if obj == S.pawn then return nil end
                 local l = obj:K2_GetActorLocation()
-                local dx, dy = l.X - px, l.Y - py
-                if dx * dx + dy * dy > r2 then return nil end
                 if not c.r then
                     local cap = obj.CapsuleComponent
                     c.r, c.hh = cap:GetScaledCapsuleRadius(), cap:GetScaledCapsuleHalfHeight()
@@ -221,10 +255,8 @@ local function bugsStep(st, k, ca, sa)
                 return string.pack("<I8ffffff", addr, S.ref.x + lx, S.ref.y + ly, S.ref.z + (l.Z - S.base.z) / k, c.r / k, c.hh / k, 0)
             end)
             if ok and rec then recs[#recs + 1] = rec; n = n + 1 end
-            if n >= BUGS.max or (os.clock() - t0) * 1000 > BUGS.budget_ms then break end
         end
     end
-    for _, a in ipairs(dead) do creatures[a] = nil end
     B.seq = B.seq + 2
     local data = string.pack("<I4I4I4", 0x31475542, B.seq, n) .. table.concat(recs) .. string.pack("<I4", B.seq)
     if not B.f then
@@ -250,7 +282,7 @@ local BAR = {
     post_spacing_m = 40, max_posts = 160,
     post_up_cm = 18000, post_down_cm = 3000, post_thick = 0.8,
     show_dist_m = 40,         -- the grid fades in inside this distance from the wall
-    grid_step_m = 5, grid_half_w_m = 30, grid_zlo = -10, grid_zhi = 70,
+    grid_step_m = 5, grid_half_w_m = 30, grid_zlo = -10, grid_zhi = 130,
     tick = 0.2,
 }
 local BOUNDS_PATH = (os.getenv("LOCALAPPDATA") or ".") .. "/grounded-liftoff-bridge/bounds.txt"
@@ -555,6 +587,18 @@ local function barrierClear()
     os.remove(BOUNDS_PATH)
 end
 
+-- ---------- crash breadcrumb ----------
+-- A native crash in UE4SS leaves nothing in the log. This one small file always names the part of the update that was running.
+local crumbF
+local function crumb(name)
+    if not crumbF then
+        crumbF = io.open(DIR .. "lastop.txt", "wb")
+        if not crumbF then return end
+        crumbF:setvbuf("no")
+    end
+    crumbF:seek("set", 0); crumbF:write((name .. "        "):sub(1, 8))
+end
+
 -- ---------- per-frame update (game thread) ----------
 local function step()
     if not S.running then return end
@@ -568,6 +612,7 @@ local function step()
     end
     local resetting = math.floor(st.flags / 8) % 2 == 1
     if resetting ~= (S.faded or false) then
+        crumb("fade")
         S.faded = resetting
         pcall(function()
             local cm = S.pc.PlayerCameraManager
@@ -585,6 +630,8 @@ local function step()
     end
     S.warnedStale = false
 
+    -- give the plugin a moment to put the drone back on its spawn point before taking the reference
+    if not S.ref and now - (S.startedAt or 0) < 1.0 then return end
     if not S.ref or S.rezero then
         S.ref = { x = st.cx, y = st.cy, z = st.cz, yaw = st.yaw }
         if S.terr then S.terr.h = {} end
@@ -611,6 +658,7 @@ local function step()
     local py = S.base.y + (rx * sa + ry * ca) * k
     local pz = S.base.z + rz * k
 
+    crumb("camera")
     local cam = S.cam
     cam:K2_SetActorLocation({ X = px, Y = py, Z = pz }, false, {}, true)
     cam:K2_SetActorRotation({ Pitch = st.pitch, Yaw = st.yaw + S.yawOff, Roll = st.roll * CFG.roll_sign }, true)
@@ -621,14 +669,18 @@ local function step()
     S.cam.CameraComponent.FieldOfView = h
     if S.needBar then S.needBar = false; S.barDirty = true end
     if BAR.enabled then
+        crumb("barrier")
         local okb, eb = pcall(barrierTick, st, k, ca, sa)
         if not okb and not S.barErr then S.barErr = true; log('barrier error: %s', tostring(eb)) end
     end
+    crumb("terrain")
     local tt0 = os.clock()
     if CFG.terrain then local ok, e = pcall(terrainStep, st, k, ca, sa); if not ok and not S.terrErr then S.terrErr = true; log('terrain error: %s', tostring(e)) end end
     S.terrMs = (S.terrMs or 0) + (os.clock() - tt0) * 1000
+    crumb("bugs")
     if BUGS.enabled then local okb, eb = pcall(bugsStep, st, k, ca, sa); if not okb and not S.bugErr then S.bugErr = true; log('bugs error: %s', tostring(eb)) end end
 
+    crumb("idle")   -- finished: a crash from here on is outside this update
     S.frames = (S.frames or 0) + 1
     local dt = (os.clock() - t0) * 1000
     S.sumMs = (S.sumMs or 0) + dt
@@ -690,7 +742,7 @@ local function start()
         log("no Liftoff data yet. Start Liftoff, enter Free Flight, then press F8 again.")
         return
     end
-    S = { running = true, busy = false, pc = pc, pawn = pawn }
+    S = { running = true, busy = false, pc = pc, pawn = pawn, startedAt = os.clock() }
     touchFlag()
     S.capsuleHalf = try("capsule", function() return pawn.CapsuleComponent:GetScaledCapsuleHalfHeight() end) or 100
     local world = UEH.GetWorld()
